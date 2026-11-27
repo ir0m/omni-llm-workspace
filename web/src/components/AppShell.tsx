@@ -105,12 +105,9 @@ export function BottomNav({ app, onOpen, waiting, onOpenSettings, onCapture }: N
   )
 }
 
-export function ComingSoon({ app }: { app: 'messages' | 'calendar' }) {
-  const calendar = app === 'calendar'
+export function MessagesPreview() {
   return <main className="mx-auto w-full max-w-3xl px-5 py-8 md:px-8 md:py-14">
-    <h1 className="mb-4 text-3xl font-semibold">{calendar ? '予定' : '連絡'}</h1>
-    <p className="text-muted">{calendar
-      ? '予定の登録は準備中です。Google カレンダーは、共有機能の追加後に接続できます。'
-      : 'メール・チャット・SNS の通知をまとめる受信箱を準備しています。'}</p>
+    <h1 className="mb-4 text-3xl font-semibold">連絡</h1>
+    <p className="text-muted">メール・チャット・SNS の通知をまとめる受信箱を準備しています。</p>
   </main>
 }

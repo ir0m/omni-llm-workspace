@@ -31,11 +31,12 @@ function Empty({ children }: { children: React.ReactNode }) {
 
 const rowClass = 'flex w-full items-start gap-3 border-b border-border px-3 py-2.5 text-left last:border-b-0 hover:bg-surface'
 
-export default function TodayView({ inbox, conversations, onOpenConversation, onCapture, offline }: {
+export default function TodayView({ inbox, conversations, onOpenConversation, onCapture, offline, children }: {
   inbox: Inbox | null
   conversations: Conversation[]
   onOpenConversation: (id: string) => void
   onCapture: () => void
+  children: React.ReactNode
   offline: boolean
 }) {
   const today = new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' }).format(new Date())
@@ -79,6 +80,8 @@ export default function TodayView({ inbox, conversations, onOpenConversation, on
             </button>
           ))}
         </Section>}
+
+        {children}
 
         <Section title="最近の会話" icon={MessageSquare}>
           {recent.length === 0 ? <Empty>まだ会話はありません</Empty> : recent.map((item) => (
