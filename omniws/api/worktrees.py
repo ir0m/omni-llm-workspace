@@ -1,6 +1,9 @@
 """Managed worktrees are normal registered projects, each with its own conversation."""
 from __future__ import annotations
 
+import hashlib
+import os
+import stat
 import uuid
 from pathlib import Path
 
@@ -20,6 +23,57 @@ from .conversations import conversation_dict
 
 router = APIRouter(prefix="/api/projects")
 PREFIX = "worktree:"
+# Agent instructions a project keeps out of Git. A checkout doesn't bring them, so a new worktree gets a copy and
+# the agent working there reads the same rules. Only names the worktree ignores, so `git status` stays the same.
+NOTES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md")
+NOTE_LIMIT = 1024 * 1024
+
+
+def read_note(path: Path) -> bytes | None:
+    """A regular file's content (never through a link), or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        data = stream.read(NOTE_LIMIT + 1)
+    return data if len(data) <= NOTE_LIMIT else None
+
+
+def copy_notes(source: ProjectFiles, child: ProjectFiles) -> dict[str, str]:
+    """Copies the notes into the new worktree. Returns their SHA-256 by name, so removing the worktree can tell an
+    untouched copy (safe to delete) from one that was edited there."""
+    copied = {}
+    for name in NOTES:
+        target = child.root / name
+        if os.path.lexists(target):
+            continue  # tracked, so the checkout already has it
+        data = read_note(source.root / name)
+        if data is None:
+            continue
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        except OSError:
+            continue
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        # Asked after copying, by the worktree's own ignore rules (check-ignore refuses the literal pathspecs)
+        try:
+            ignored = child.git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", name)
+        except FileError:
+            ignored = b""
+        if name.encode() not in ignored.split(b"\0"):
+            target.unlink(missing_ok=True)  # it would show up as a change
+            continue
+        copied[name] = hashlib.sha256(data).hexdigest()
+    return copied
+
+
+def untouched_notes(child: ProjectFiles, notes: dict[str, str]) -> set[str]:
+    return {name for name, digest in notes.items()
+            if (data := read_note(child.root / name)) is not None and hashlib.sha256(data).hexdigest() == digest}
 
 
 class NewWorktree(BaseModel):
@@ -148,12 +202,16 @@ async def create_worktree(name: str, body: NewWorktree, request: Request):
                     except FileError:
                         raise HTTPException(409, f"作成に失敗しました。残ったフォルダ {child} を確認してください")
                 raise
+            try:
+                notes = copy_notes(files, ProjectFiles(state.settings, child))
+            except FileError:
+                notes = {}  # a missing copy only means the agent there doesn't see the notes
             now = now_ms()
             conversation = Conversation(id=str(uuid.uuid4()), title=body.title.strip(), mode="code", project=child, agent_sessions=[],
                                         sort_key=float(now), created_at=now, updated_at=now)
             record = {"name": child, "source": name, "branch": branch, "base": base,
                       "title": body.title.strip(), "conversation_id": conversation.id,
-                      "path": str(path.resolve()), "source_path": str(files.root)}
+                      "path": str(path.resolve()), "source_path": str(files.root), "notes": notes}
             try:
                 with state.sessions.begin() as session:
                     session.add(conversation)
@@ -235,8 +293,16 @@ async def remove(name: str, request: Request):
             record = read_record(state, name)
             check_idle(state, name, record["source"])
             source, child = managed(state, name, record)
-            if child.git("status", "--porcelain=v1", "--untracked-files=all", "--ignored").strip():
+            notes = record.get("notes") or {}
+            untouched = untouched_notes(child, notes)
+            status = child.git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored")
+            if any(entry and entry[3:].decode("utf-8", "replace") not in untouched for entry in status.split(b"\0")):
+                edited = [note for note in notes if note not in untouched and os.path.lexists(child.root / note)]
+                if edited:
+                    raise HTTPException(409, f"作業フォルダの {'・'.join(edited)} が変更されています。必要な内容を元のフォルダへ移してから削除してください")
                 raise HTTPException(409, "未コミットまたは無視されたファイルがあります。端末で整理してから削除してください")
+            for note in untouched:
+                (child.root / note).unlink(missing_ok=True)  # copies of the source's notes
             source.git("worktree", "remove", "--", str(child.root))
             with state.sessions.begin() as session:
                 session.delete(session.get(AppSetting, PREFIX + name))

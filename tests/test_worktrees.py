@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -50,6 +51,56 @@ def test_worktree_isolated_base_diff_merge_and_cleanup(client, repo):
     assert not child.exists()
     assert git(repo, 'rev-parse', item['branch'])
     assert client.get(f"/api/conversations/{item['conversation_id']}").status_code == 200
+
+
+def ignore_notes(repo, *names):
+    (repo / '.gitignore').write_text((repo / '.gitignore').read_text() + ''.join(f'{name}\n' for name in names))
+    git(repo, 'add', '.gitignore')
+    git(repo, 'commit', '-m', 'Keep agent notes local')
+
+
+def test_worktree_gets_a_copy_of_the_ignored_agent_notes(client, repo):
+    ignore_notes(repo, 'AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md')
+    (repo / 'AGENTS.md').write_text('# ルール\n- scripts/check を通す\n')
+    (repo / 'CLAUDE.md').write_text('@AGENTS.md\n')
+    (repo.parent / 'private.txt').write_text('outside the project')
+    (repo / 'CLAUDE.local.md').symlink_to(repo.parent / 'private.txt')  # never followed
+    item = create(client)
+    child = repo.parent / item['name']
+    assert (child / 'AGENTS.md').read_text() == '# ルール\n- scripts/check を通す\n'
+    assert (child / 'CLAUDE.md').read_text() == '@AGENTS.md\n'
+    assert not os.path.lexists(child / 'CLAUDE.local.md')
+    assert git(child, 'status', '--porcelain', '--untracked-files=all') == ''
+    (child / 'feature.txt').write_text('done\n')
+    git(child, 'add', 'feature.txt')
+    git(child, 'commit', '-m', 'Feature')
+    assert client.post(f"/api/projects/{item['name']}/worktree-merge").status_code == 200
+    assert (repo / 'feature.txt').read_text() == 'done\n'
+    # The untouched copies don't block removal; the source keeps its own notes
+    assert client.delete(f"/api/projects/{item['name']}/worktree").status_code == 200
+    assert not child.exists()
+    assert (repo / 'AGENTS.md').read_text().startswith('# ルール')
+
+
+def test_worktree_with_an_edited_note_is_kept_until_it_is_dealt_with(client, repo):
+    ignore_notes(repo, 'AGENTS.md')
+    (repo / 'AGENTS.md').write_text('# ルール\n')
+    (repo / 'CLAUDE.md').write_text('not ignored here, so a copy would be a change\n')
+    item = create(client)
+    child = repo.parent / item['name']
+    assert not (child / 'CLAUDE.md').exists()
+    (child / 'AGENTS.md').write_text('# ルール\n- 作業中に足した学び\n')
+    response = client.delete(f"/api/projects/{item['name']}/worktree")
+    assert response.status_code == 409 and 'AGENTS.md' in response.json()['detail']
+    assert (child / 'AGENTS.md').exists()
+    (child / 'AGENTS.md').write_text('# ルール\n')
+    (child / 'build.pyc').write_text('another ignored file')
+    response = client.delete(f"/api/projects/{item['name']}/worktree")
+    assert response.status_code == 409 and 'AGENTS.md' not in response.json()['detail']
+    assert (child / 'AGENTS.md').exists()  # nothing is deleted while removal is refused
+    (child / 'build.pyc').unlink()
+    assert client.delete(f"/api/projects/{item['name']}/worktree").status_code == 200
+    assert not child.exists()
 
 
 def test_worktree_limits_private_paths_and_divergence(client, repo):
