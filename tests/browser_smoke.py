@@ -61,14 +61,64 @@ def no_overflow(page) -> None:
 def steps(page, base: str, artifacts: Path, project: Path) -> None:
     from playwright.sync_api import expect
 
+    # Local speech stub: a test never opens a microphone or contacts a speech service.
+    page.add_init_script("""window.SpeechRecognition = class {
+      get processLocally() { return this.local }
+      set processLocally(value) { this.local = value }
+      start() { if (!this.local) throw Error('not local'); window.micStarts = (window.micStarts || 0) + 1 }
+      stop() { this.onend?.() }
+      abort() { this.onend?.() }
+    }""")
     page.goto(base)
     page.fill("input[type=password]", "pw")
     page.keyboard.press("Enter")
+
+    nav = page.get_by_role("navigation", name="アプリ")
+    today = page.get_by_role("heading", name="今日", exact=True)
+    expect(today).to_be_visible()
+    nav.get_by_role("button", name="設定").click()
+    page.get_by_role("button", name="入力", exact=True).click()
+    trial = shown(page, "長押しを試す入力欄")
+    delay = page.get_by_role("slider")
+    expect(delay).to_have_value("400")
+    delay.press("Home")
+    expect(delay).to_have_value("200")
+    trial.fill("試す")
+    trial.press("End")
+    trial.press("Space")
+    expect(trial).to_have_value("試す ")
+    page.keyboard.down("Space")
+    expect(page.get_by_text("長押しを検出しました")).to_be_visible()
+    page.screenshot(path=str(artifacts / "space-hold.png"))
+    page.keyboard.up("Space")
+    expect(trial).to_have_value("試す ")
+    assert page.evaluate("window.micStarts || 0") == 0
+    page.get_by_role("dialog").get_by_role("button", name="閉じる").click()
+    page.get_by_role("button", name="新しい会話", exact=True).click()
+    composer = shown(page, "メッセージ")
+    expect(composer).to_be_focused()
+    composer.dispatch_event("keydown", {"code": "Space", "key": " ", "isComposing": True})
+    page.wait_for_timeout(300)
+    composer.dispatch_event("keyup", {"code": "Space", "key": " "})
+    assert page.evaluate("window.micStarts || 0") == 0
+    composer.fill("下書き")
+    composer.press("End")
+    page.keyboard.down("Space")
+    expect(page.get_by_role("status").filter(has_text="録音中")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.keyboard.up("Space")
+    expect(composer).to_have_value("下書き")
+    assert page.evaluate("window.micStarts") == 1
 
     # Chat with an API model
     page.get_by_role("button", name="新しいチャット", exact=True).first.click()
     shown(page, "実行元").select_option("fake")
     shown(page, "メッセージ").fill("こんにちは")
+    page.route("**/api/conversations/*/messages", lambda route: route.abort(), times=1)
+    page.get_by_role("button", name="送信", exact=True).click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    expect(composer).to_have_value("こんにちは")
+    page.get_by_role("alert").get_by_role("button", name="閉じる").click()
     page.get_by_role("button", name="送信", exact=True).click()
     expect(page.get_by_text("こんにちは、世界")).to_be_visible()
     no_overflow(page)
@@ -82,11 +132,29 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     shown(page, "実行元").select_option("opencode_free")
     shown(page, "モデル").select_option("opencode/alpha-free")
     shown(page, "承認").select_option("ask")
+    # Close the first SSE connection. Chromium reconnects to the real fake-agent run.
+    page.route("**/api/runs/*/events", lambda route: route.fulfill(
+        status=200, content_type="text/event-stream", body="retry: 1600\n\n"), times=1)
     shown(page, "メッセージ").fill("hello.txt を作って")
     page.get_by_role("button", name="送信", exact=True).click()
+    expect(page.get_by_text("接続が切れました。再接続しています…")).to_be_visible()
     allow = page.get_by_role("button", name="許可", exact=True)
     expect(allow).to_be_visible()
     page.screenshot(path=str(artifacts / "approval-edit.png"))
+    nav.get_by_role("button", name="今日").click()
+    waiting = page.get_by_role("button", name="開いて判断", exact=False)
+    expect(waiting).to_be_visible(timeout=12000)
+    page.screenshot(path=str(artifacts / "today-desktop.png"))
+    page.set_viewport_size({"width": 390, "height": 844})
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "today-mobile.png"))
+    nav.get_by_role("button", name="その他").click()
+    nav.get_by_role("menuitem", name="予定").click()
+    expect(page.get_by_role("heading", name="予定", exact=True)).to_be_visible()
+    nav.get_by_role("button", name="今日").click()
+    waiting.click()
+    expect(allow).to_be_visible()
+    page.set_viewport_size({"width": 1440, "height": 950})
     allow.click()
     expect(page.get_by_text("npm test -- --watch=false").last).to_be_visible()
     expect(allow).to_be_visible()
@@ -100,7 +168,9 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
 
     # The same conversation at phone width, after a reload
     page.set_viewport_size({"width": 390, "height": 844})
+    page.route("**/api/auth/me", lambda route: route.abort(), times=1)
     page.reload()
+    page.get_by_role("button", name="再接続").click()
     expect(page.get_by_text("受け取った: hello.txt を作って")).to_be_visible()
     page.wait_for_timeout(350)  # let the sidebar transition settle
     no_overflow(page)

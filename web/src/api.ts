@@ -295,6 +295,14 @@ export type McpServerInput = {
 
 export type Draft = { temporary: boolean; mode: Mode; project: string | null; approval_mode?: ApprovalMode | null; plan_mode?: boolean; mcp_off?: string[] }
 
+/** A run across all conversations, for the Today screen */
+export type InboxRun = { conversation_id: string; conversation_title: string; project: string | null; mode: Mode; run_id: string }
+export type InboxApproval = InboxRun & {
+  request_id: string; kind: string; title: string; command: string | null; paths: string[]; outside_project: boolean
+  diff: string | null; plan: string | null
+}
+export type Inbox = { approvals: InboxApproval[]; working: InboxRun[] }
+
 const DETAIL_TEXT: Record<string, string> = {
   conversation_not_found: 'この会話は見つかりません（削除された可能性があります）',
   message_not_found: 'メッセージが見つかりません',
@@ -432,6 +440,7 @@ export const api = {
   answer: (runId: string, requestId: string, outcome: 'allow' | 'allow_always' | 'deny', message?: string) =>
     request<{ ok: boolean }>('POST', `/api/runs/${runId}/permissions/${requestId}`, { outcome, message: message ?? null }),
   config: () => request<AppConfig>('GET', '/api/config'),
+  inbox: () => request<Inbox>('GET', '/api/inbox'),
   executors: (refresh = false) => request<Executor[]>('GET', `/api/executors?refresh=${refresh}`),
   projects: () => request<ProjectList>('GET', '/api/projects'),
   files: (project: string, path = '', offset = 0, showHidden = true) => request<FileTree>('GET',

@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, type AppConfig, type Conversation, type Draft, type Executor, type ProjectList } from '../api'
+import { api, ApiError, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
+import { APPS, AppRail, appFromHash, BottomNav, ComingSoon, RAIL_WIDTH, type AppId } from './AppShell'
 import ChatView from './ChatView'
 const DocsView = lazy(() => import('./DocsView'))
 import { useBackClose } from '../backClose'
 import SettingsDialog from './SettingsDialog'
 import Sidebar from './Sidebar'
+import TodayView from './TodayView'
 import { SIDEBAR, useWidth } from '../resize'
 
 function idFromHash(): string | null {
@@ -12,7 +14,7 @@ function idFromHash(): string | null {
   return match ? match[1] : null
 }
 
-const docsFromHash = () => window.location.hash === '#/docs'
+const INBOX_EVERY = 5000
 
 // Wide screens can hide the sidebar; remembered in this browser
 const COLLAPSED = 'omni.sidebarCollapsed'
@@ -54,8 +56,8 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(rememberedCollapsed)
   const sidebar = useWidth('sidebar', SIDEBAR)
-  // What the left sidebar takes on a wide screen, so the panes beside the content leave it room
-  const sideWidth = collapsed ? 0 : sidebar.width
+  // What the rail and the left sidebar take on a wide screen, so the panes beside the content leave it room
+  const sideWidth = (wide() ? RAIL_WIDTH : 0) + (collapsed ? 0 : sidebar.width)
   const collapse = useCallback((value: boolean) => {
     setCollapsed(value)
     try { localStorage.setItem(COLLAPSED, String(value)) } catch { /* storage disabled */ }
@@ -66,10 +68,15 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [error, setError] = useState<string | null>(null)
   const [discovering, setDiscovering] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [docs, setDocs] = useState(docsFromHash)
-  // Once opened, Docs stays mounted behind the conversation so unsaved edits survive switching back and forth
-  const [docsOpened, setDocsOpened] = useState(docsFromHash)
+  const [app, setApp] = useState<AppId>(() => appFromHash())
+  const docs = app === 'docs'
+  // Once opened, Docs stays mounted behind the other apps so unsaved edits survive switching back and forth
+  const [docsOpened, setDocsOpened] = useState(docs)
   useEffect(() => { if (docs) setDocsOpened(true) }, [docs])
+  const [inboxOffline, setInboxOffline] = useState(false)
+  const [inbox, setInbox] = useState<Inbox | null>(null)
+  // A new conversation started from the capture button gets the keyboard at once
+  const [focusNew, setFocusNew] = useState(false)
   useBackClose(drawerOpen, () => setDrawerOpen(false))
   useBackClose(settingsOpen, () => setSettingsOpen(false))
   const discoveringRef = useRef(false)
@@ -124,6 +131,30 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     return () => window.removeEventListener('focus', focus)
   }, [discover])
 
+  // Refresh on return to the tab as well as while the user is working here.
+  useEffect(() => {
+    let stopped = false
+    let pending = false
+    const load = async () => {
+      if (pending || document.hidden) return
+      pending = true
+      try {
+        const value = await api.inbox()
+        if (!stopped) { setInbox(value); setInboxOffline(false) }
+      } catch (caught) {
+        if (stopped) return
+        setInboxOffline(true)
+        if (caught instanceof ApiError && caught.status === 401) onSignedOut()
+      } finally {
+        pending = false
+      }
+    }
+    void load()
+    const timer = window.setInterval(load, INBOX_EVERY)
+    window.addEventListener('focus', load)
+    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('focus', load) }
+  }, [onSignedOut])
+
   const loadExecutors = useCallback(
     (force = false) => {
       api.executors(force).then(setExecutors).catch((caught) => quiet(caught, force))
@@ -156,21 +187,29 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     const onHash = () => {
       const id = idFromHash()
       if (id) setDraft((current) => (current.temporary ? { ...current, temporary: false } : current))
-      setSelected(id)
-      setDocs(docsFromHash())
+      if (id || window.location.hash === '#/ai') setSelected(id)
+      setApp(appFromHash())
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
   const select = useCallback((id: string | null) => {
-    window.location.hash = id ? `#/c/${id}` : ''
+    window.location.hash = id ? `#/c/${id}` : '#/ai'
     // A temporary draft applies to the one conversation made from it, never to the next new one
     if (id) setDraft((current) => (current.temporary ? { ...current, temporary: false } : current))
     setSelected(id)
-    setDocs(false)
+    setApp('ai')
+    setFocusNew(false)
     setDrawerOpen(false)
   }, [])
+
+  const openApp = useCallback((next: AppId) => {
+    // Back in the AI app, the conversation that was open is shown again
+    window.location.hash = next === 'ai' && selected ? `#/c/${selected}` : APPS.find((item) => item.id === next)!.hash
+    setApp(next)
+    setDrawerOpen(false)
+  }, [selected])
 
   const startNew = useCallback(
     (next: Draft) => {
@@ -180,61 +219,75 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     [select],
   )
 
+  const capture = useCallback(() => {
+    startNew(BLANK)
+    setFocusNew(true)
+  }, [startNew])
+
+  const openSettings = config?.capabilities?.includes('settings') ? () => { setSettingsOpen(true); setDrawerOpen(false) } : null
+
   return (
-    <div className="flex h-full overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden md:flex-row">
       {error && <div role="alert" className="fixed inset-x-3 top-3 z-[70] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-danger bg-bg p-3 text-sm shadow-lg">
         <span className="flex-1 whitespace-pre-wrap">{error}</span>
         <button onClick={closeError} className="shrink-0 text-muted">閉じる</button>
       </div>}
-      <Sidebar
-        nativeActions={config?.capabilities?.includes('native_session_actions') ?? false}
-        conversations={conversations}
-        projects={projects}
-        selected={selected}
-        includeHidden={includeHidden}
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        collapsed={collapsed}
-        onCollapse={() => collapse(true)}
-        width={sidebar.width}
-        onWidth={sidebar.setWidth}
-        onResetWidth={sidebar.reset}
-        onToggleHidden={() => setIncludeHidden((value) => !value)}
-        onSelect={select}
-        onNew={startNew}
-        onChanged={refresh}
-        onRefresh={() => { setError(null); refresh(); discover(true) }}
-        refreshing={discovering}
-        serverUpdateNeeded={!!config && (!config.capabilities || !!config.restart_required)}
-        onError={handle}
-        onOpenDocs={config?.capabilities?.includes('file_edit') ? () => { window.location.hash = '#/docs'; setDocs(true); setDrawerOpen(false) } : null}
-        docsActive={docs}
-        onOpenSettings={config?.capabilities?.includes('settings') ? () => { setSettingsOpen(true); setDrawerOpen(false) } : null}
-        onSignOut={() => api.logout().finally(onSignedOut)}
-      />
-      {settingsOpen && <SettingsDialog executors={executors} onClose={() => setSettingsOpen(false)} onChanged={settingsChanged}
-        onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
-      {docsOpened && <div className={docs ? 'flex min-w-0 flex-1' : 'hidden'}>
-        <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}><DocsView projects={projects} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile} onOpenMenu={openMenu} sidebarHidden={collapsed} sideWidth={sideWidth} onError={handle} /></Suspense>
-      </div>}
-      <div className={docs ? 'hidden' : 'flex min-w-0 flex-1'}>
-      <ChatView
-        key={selected ?? `new-${draft.mode}-${draft.project}-${draft.temporary}`}
-        conversationId={selected}
-        draft={draft}
-        onDraftChange={setDraft}
-        executors={executors}
-        projects={projects}
-        config={config}
-        onProjectsChanged={loadProjects}
-        onRefreshExecutors={() => loadExecutors(true)}
-        onOpenMenu={openMenu} sidebarHidden={collapsed} sideWidth={sideWidth}
-        onSelect={select}
-        onChanged={refresh}
-        onRunFinished={() => loadExecutors(false)}
-        onError={handle}
-      />
+      <AppRail app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings} />
+      <div className="flex min-h-0 min-w-0 flex-1">
+        {app === 'ai' && <Sidebar
+          nativeActions={config?.capabilities?.includes('native_session_actions') ?? false}
+          conversations={conversations}
+          projects={projects}
+          selected={selected}
+          includeHidden={includeHidden}
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          collapsed={collapsed}
+          onCollapse={() => collapse(true)}
+          width={sidebar.width}
+          onWidth={sidebar.setWidth}
+          onResetWidth={sidebar.reset}
+          onToggleHidden={() => setIncludeHidden((value) => !value)}
+          onSelect={select}
+          onNew={startNew}
+          onChanged={refresh}
+          onRefresh={() => { setError(null); refresh(); discover(true) }}
+          refreshing={discovering}
+          serverUpdateNeeded={!!config && (!config.capabilities || !!config.restart_required)}
+          onError={handle}
+          onOpenDocs={null}
+          docsActive={false}
+          onOpenSettings={null}
+          onSignOut={() => api.logout().finally(onSignedOut)}
+        />}
+        {settingsOpen && <SettingsDialog executors={executors} onClose={() => setSettingsOpen(false)} onChanged={settingsChanged}
+          onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
+        {app === 'today' && <TodayView inbox={inbox} conversations={conversations} onOpenConversation={select} onCapture={capture} offline={inboxOffline} />}
+        {(app === 'calendar' || app === 'messages') && <ComingSoon app={app} />}
+        {docsOpened && <div className={docs ? 'flex min-w-0 flex-1' : 'hidden'}>
+          <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}><DocsView projects={projects} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile} onOpenMenu={openMenu} showMenu={false} sidebarHidden={collapsed} sideWidth={wide() ? RAIL_WIDTH : 0} onError={handle} /></Suspense>
+        </div>}
+        <div className={app === 'ai' ? 'flex min-w-0 flex-1' : 'hidden'}>
+        <ChatView
+          key={selected ?? `new-${draft.mode}-${draft.project}-${draft.temporary}`}
+          conversationId={selected}
+          draft={draft}
+          onDraftChange={setDraft}
+          executors={executors}
+          projects={projects}
+          config={config}
+          onProjectsChanged={loadProjects}
+          onRefreshExecutors={() => loadExecutors(true)}
+          onOpenMenu={openMenu} sidebarHidden={collapsed} sideWidth={sideWidth}
+          autoFocus={focusNew && !selected && app === 'ai'}
+          onSelect={select}
+          onChanged={refresh}
+          onRunFinished={() => loadExecutors(false)}
+          onError={handle}
+        />
+        </div>
       </div>
+      <BottomNav app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings} onCapture={capture} />
     </div>
   )
 }

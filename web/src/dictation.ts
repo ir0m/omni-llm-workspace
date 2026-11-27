@@ -10,6 +10,7 @@ type Result = { isFinal: boolean; length: number; [index: number]: Alternative }
 type ResultEvent = { resultIndex: number; results: { length: number; [index: number]: Result } }
 type ErrorEvent = { error: string }
 type Recognition = {
+  processLocally?: boolean
   lang: string; continuous: boolean; interimResults: boolean
   onresult: ((event: ResultEvent) => void) | null
   onerror: ((event: ErrorEvent) => void) | null
@@ -24,8 +25,9 @@ function recognitionClass(): RecognitionClass | null {
 }
 
 /** Why voice input can't be used here, or null when it can. */
-export function dictationUnavailable(): string | null {
+export function dictationUnavailable(local = false): string | null {
   if (!recognitionClass()) return 'このブラウザは音声入力に対応していません（Chrome・Edge・Safari で使えます）'
+  if (local && !('processLocally' in recognitionClass()!.prototype)) return 'このブラウザは端末内での音声認識に対応していません'
   if (!window.isSecureContext) return '音声入力は HTTPS で開いたときだけ使えます'
   return null
 }
@@ -82,6 +84,7 @@ export function useDictation({ text, language, onText, onError }: {
   const recognition = useRef<Recognition | null>(null)
   // The user wants to listen (from start until stop or cancel), across the browser's own session ends
   const wanted = useRef(false)
+  const localOnly = useRef(false)
   const quickEnds = useRef(0)
   // The field's text as dictation last set it. The next session continues from here: the browser may end a
   // session right after its last result, before the field's state has caught up.
@@ -93,6 +96,7 @@ export function useDictation({ text, language, onText, onError }: {
     const Class = recognitionClass()
     if (!Class) return
     const engine = new Class()
+    if (localOnly.current) engine.processLocally = true
     engine.lang = latest.current.language
     engine.continuous = !SINGLE_UTTERANCE
     engine.interimResults = true
@@ -135,13 +139,15 @@ export function useDictation({ text, language, onText, onError }: {
     }
   }, [])
 
-  const start = useCallback(() => {
-    const unavailable = dictationUnavailable()
+  /** Start listening, after `from` if given (a caller that has just set the field's text), else the field as it is. */
+  const start = useCallback((from?: string, local = false) => {
+    const unavailable = dictationUnavailable(local)
     if (unavailable) { latest.current.onError(unavailable); return }
     if (wanted.current) return
     wanted.current = true
+    localOnly.current = local
     quickEnds.current = 0
-    dictated.current = null  // start from the field as it is now
+    dictated.current = from ?? null
     setListening(true)
     session()
   }, [session])

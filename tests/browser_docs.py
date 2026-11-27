@@ -57,7 +57,7 @@ def check(base: str, artifacts: Path) -> None:
         page.goto(base)
         page.fill("input[type=password]", "pw")
         page.keyboard.press("Enter")
-        page.get_by_role("button", name="Docs（文書の編集）").click()
+        page.get_by_role("button", name="文書", exact=True).click()
         page.get_by_label("プロジェクト", exact=True).select_option("demo")
         expect(
             page.get_by_role("button", name="テンプレート", exact=True)

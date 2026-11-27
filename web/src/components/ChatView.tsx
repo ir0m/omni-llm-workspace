@@ -9,6 +9,7 @@ import { askToNotify } from '../notify'
 import ApprovalCard from './ApprovalCard'
 import ContextPanel from './ContextPanel'
 import { dictationUnavailable, LANGUAGES, saveLanguage, savedLanguage, useDictation } from '../dictation'
+import { spaceHoldSettings, useSpaceHold } from '../spaceHold'
 import ExecutorPicker, { firstTarget, startTarget, usable } from './ExecutorPicker'
 import MessageView from './MessageView'
 import PlanBar from './PlanBar'
@@ -85,6 +86,8 @@ type Props = {
   sidebarHidden?: boolean
   /** Width of the left sidebar on wide screens (0 when hidden), so the right panel leaves the chat room */
   sideWidth?: number
+  /** Put the keyboard in the message field when it appears (a new conversation from the capture button) */
+  autoFocus?: boolean
   onSelect: (id: string | null) => void
   onChanged: () => void
   onRunFinished: () => void
@@ -114,9 +117,20 @@ export default function ChatView(props: Props) {
   const { detail, setDetail, live, reconnecting, revision: panelRevision, load, follow, isActive } = useConversation(conversationId, props)
   const [target, setTarget] = useState<Target | null>(null)
   const [input, setInput] = useState(() => readInput(conversationId))
+  const composer = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => { if (props.autoFocus) composer.current?.focus() }, [props.autoFocus])
   const [voiceLanguage, setVoiceLanguage] = useState(savedLanguage)
   const dictation = useDictation({ text: input, language: voiceLanguage, onText: setInput, onError: (message) => onError(new Error(message)) })
   const [voiceBlocked] = useState(dictationUnavailable)
+  const [localVoiceBlocked] = useState(() => dictationUnavailable(true))
+  const hold = useSpaceHold({
+    available: !localVoiceBlocked,
+    onRestore: setInput,
+    onStart: (text) => dictation.start(text, true),
+    onStop: () => dictation.stop(),
+    onCancel: () => dictation.cancel(),
+  })
+  const holdHint = !localVoiceBlocked && spaceHoldSettings().enabled
   useEffect(() => writeInput(conversationId, input), [conversationId, input])
   const [sending, setSending] = useState(false)
   const [pending, setPending] = useState<Pending[]>(() => (pendingFiles.get(pendingKey(conversationId)) ?? []).map(fromInfo))
@@ -601,6 +615,9 @@ export default function ChatView(props: Props) {
             event.preventDefault()
             addFiles(event.dataTransfer.files)
           }}>
+          {hold.recording && dictation.listening && <p role="status" className="mb-1.5 flex items-center gap-2 rounded-lg bg-danger/10 px-2 py-1 text-xs text-danger">
+            <Mic className="size-3.5 animate-pulse" aria-hidden />録音中 — スペースを離すと止まります（Esc で取り消し）
+          </p>}
           {pending.length > 0 && <ul className="mb-2 flex flex-wrap gap-2" aria-label="添付するファイル">
             {pending.map((item) => <li key={item.key}
               className={`flex max-w-full items-center gap-2 rounded-xl border bg-bg py-1 pl-1 pr-1.5 text-xs ${item.error ? 'border-danger' : 'border-border'}`}>
@@ -626,7 +643,7 @@ export default function ChatView(props: Props) {
             title={live ? '応答中は添付できません' : 'ファイルを添付（ドラッグ＆ドロップ・画像の貼り付けもできます）'}>
             <Paperclip className="size-5" aria-hidden />
           </button>
-          <button onClick={dictation.toggle} disabled={!!voiceBlocked} aria-pressed={dictation.listening}
+          <button onClick={() => dictation.toggle()} disabled={!!voiceBlocked} aria-pressed={dictation.listening}
             aria-label={dictation.listening ? '音声入力を止める' : '音声入力'}
             title={voiceBlocked ?? (dictation.listening ? '音声入力を止める（話した内容は入力欄に残ります）' : '音声入力（ブラウザの音声認識を使います）')}
             className={`rounded-xl p-2 disabled:opacity-40 ${dictation.listening ? 'animate-pulse bg-danger/10 text-danger' : 'text-muted hover:text-fg'}`}>
@@ -640,13 +657,23 @@ export default function ChatView(props: Props) {
           <textarea
             aria-label="メッセージ"
             value={input}
-            onChange={(event) => { dictation.cancel(); setInput(event.target.value) }}
+            ref={composer}
+            onChange={(event) => {
+              if (hold.isRecording()) return  // the held Space and its repeats type nothing while dictating
+              dictation.cancel()
+              setInput(event.target.value)
+            }}
+            onKeyUp={hold.onKeyUp}
+            onBlur={hold.onBlur}
+            onCompositionStart={hold.onBlur}
             onPaste={(event) => {
               if (live || !event.clipboardData.files.length) return
               event.preventDefault()  // a pasted screenshot becomes an attachment, not text
               addFiles(event.clipboardData.files)
             }}
             onKeyDown={(event) => {
+              hold.onKeyDown(event)
+              if (event.defaultPrevented) return
               // Enter sends on a keyboard; on touch screens Enter is a new line. Never while the IME is composing.
               if (event.key === 'Enter' && !event.shiftKey && !touch && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault()
@@ -654,7 +681,8 @@ export default function ChatView(props: Props) {
               }
             }}
             rows={Math.min(8, Math.max(1, input.split('\n').length))}
-            placeholder={live && canInput ? '作業中の追加指示を入力' : target ? 'メッセージを入力' : '実行元とモデルを選んでください'}
+            placeholder={live && canInput ? '作業中の追加指示を入力' : !target ? '実行元とモデルを選んでください'
+              : holdHint && !touch ? 'メッセージを入力（スペース長押しで話す）' : 'メッセージを入力'}
             className="max-h-60 min-h-[2.25rem] flex-1 resize-none bg-transparent px-2 py-1.5 outline-none"
           />
           {live && (

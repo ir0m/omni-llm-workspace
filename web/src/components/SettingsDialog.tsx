@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ExternalLink, Plus, RefreshCw, Server, Settings, Shield, Trash2, UserRound, MessagesSquare, Wrench, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ExternalLink, Mic, Plus, RefreshCw, Server, Settings, Shield, Trash2, UserRound, MessagesSquare, Wrench, X } from 'lucide-react'
 import {
   api, type Accounts, type ApprovalMode, type Executor, type OutsideLimit, type PermissionValues, type Permissions,
   type McpServer, type McpServerInput, type McpSettings, type ServerStatus, type SessionCounts, type SubscriptionUsage,
 } from '../api'
+import { dictationUnavailable } from '../dictation'
+import { HOLD_DELAY, saveSpaceHold, spaceHoldSettings, useSpaceHold } from '../spaceHold'
 import { UsageRow } from './UsageMeter'
 
-type Category = 'accounts' | 'permissions' | 'mcp' | 'server' | 'sessions'
+type Category = 'accounts' | 'permissions' | 'mcp' | 'input' | 'server' | 'sessions'
 const CATEGORIES: { id: Category; label: string; icon: typeof Settings }[] = [
   { id: 'accounts', label: 'アカウント・CLI', icon: UserRound },
   { id: 'permissions', label: '権限', icon: Shield },
   { id: 'mcp', label: 'MCP ツール', icon: Wrench },
+  { id: 'input', label: '入力', icon: Mic },
   { id: 'server', label: 'サーバー', icon: Server },
   { id: 'sessions', label: 'セッション', icon: MessagesSquare },
 ]
@@ -74,6 +77,7 @@ export default function SettingsDialog(props: Props) {
               {category === 'permissions' && <PermissionsPane onChanged={props.onChanged} />}
               {category === 'server' && <ServerPane />}
               {category === 'mcp' && <McpPane onChanged={props.onChanged} />}
+              {category === 'input' && <InputPane />}
               {category === 'sessions' && <SessionsPane onDiscover={props.onDiscover} onDeletedAll={props.onDeletedAll} />}
             </section>
           )}
@@ -81,6 +85,45 @@ export default function SettingsDialog(props: Props) {
       </div>
     </div>
   )
+}
+
+/** Voice input: Space held in a text field. Kept in this browser, so each device can be tuned to its keyboard. */
+function InputPane() {
+  const [settings, setSettings] = useState(spaceHoldSettings)
+  const change = (next: typeof settings) => { setSettings(next); saveSpaceHold(next) }
+  const [unavailable] = useState(() => dictationUnavailable(true))
+  const [text, setText] = useState('')
+  const hold = useSpaceHold({
+    available: true, onRestore: setText, onStart: () => {}, onStop: () => {}, onCancel: () => {},
+  })
+  return <>
+    <Card title="スペースの長押しで話す">
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={settings.enabled} onChange={(event) => change({ ...settings, enabled: event.target.checked })} />
+        入力欄でスペースを長押しすると録音し、離すと止める
+      </label>
+      <label className="block">
+        <span className="mb-1 block">長押しと判定するまでの時間: <strong>{settings.delay} ミリ秒</strong></span>
+        <input type="range" className="w-full max-w-sm" min={HOLD_DELAY.min} max={HOLD_DELAY.max} step={HOLD_DELAY.step}
+          value={settings.delay} disabled={!settings.enabled} aria-label="長押しと判定するまでの時間（ミリ秒）"
+          onChange={(event) => change({ ...settings, delay: Number(event.target.value) })} />
+      </label>
+      <p className="text-xs text-muted">
+        短くすると話し始めが早くなりますが、普通に空白を打つときに録音が始まりやすくなります。日本語の変換中は、長押ししても録音しません。
+        この設定はこのブラウザに保存します。
+      </p>
+      {unavailable && <p className="text-xs text-danger">{unavailable}。長押しの判定は下の欄で試せます。</p>}
+    </Card>
+    <Card title="マイクを使わず試す">
+      {hold.recording && <p role="status" className="flex items-center gap-2 rounded-lg bg-danger/10 px-2 py-1 text-xs text-danger">
+        <Mic className="size-3.5 animate-pulse" aria-hidden />長押しを検出しました
+      </p>}
+      <textarea aria-label="長押しを試す入力欄" rows={3} value={text} placeholder="ここでスペースを長押ししてみてください"
+        className="w-full resize-y rounded-lg border border-border bg-bg px-2 py-1.5 outline-none focus:border-accent"
+        onChange={(event) => { if (hold.isRecording()) return; setText(event.target.value) }}
+        onKeyDown={hold.onKeyDown} onKeyUp={hold.onKeyUp} onBlur={hold.onBlur} onCompositionStart={hold.onBlur} />
+    </Card>
+  </>
 }
 
 function Card({ title, children, aside }: { title: string; children: React.ReactNode; aside?: React.ReactNode }) {
