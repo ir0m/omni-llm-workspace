@@ -47,6 +47,15 @@ class FakeProvider:
         yield usage_update(input_tokens=10, output_tokens=5, context_window=model.context_window if model else None)
 
 
+@pytest.fixture(autouse=True)
+def default_folders(tmp_path_factory, monkeypatch):
+    """Settings built without folders would use ./data (the running server's data in the main checkout: its secret
+    key, database and usage files) and ~/omni-projects. Every test gets throwaway ones instead."""
+    folder = tmp_path_factory.mktemp("defaults")
+    monkeypatch.setenv("OMNI_DATA_DIR", str(folder / "data"))
+    monkeypatch.setenv("OMNI_PROJECTS_DIR", str(folder / "projects"))
+
+
 def make_settings(tmp_path: Path, **values) -> Settings:
     defaults = {"omni_allowed_hosts": "testserver", "omni_data_dir": tmp_path / "data", "omni_password": PASSWORD,
                 "omni_projects_dir": tmp_path / "projects"}

@@ -80,8 +80,8 @@ step() { printf '\n== %s\n' "$1"; }
 fail() { printf '\nNG: %s (%ss)\n' "$1" "$((SECONDS - started))"; exit 1; }
 
 step "pytest"
-# A few tests build the app with default settings, whose data folder is ./data (the running server's in the
-# main checkout): point it at a throwaway folder
+# tests/conftest.py gives every test its own data folder; this also covers anything outside a test (collection)
+# that would fall back to ./data, the running server's in the main checkout
 (cd "$root" && OMNI_DATA_DIR="$work/data" uv run --locked python -m pytest -q -x -p no:cacheprovider) || fail "pytest"
 
 step "web: type check and build"
