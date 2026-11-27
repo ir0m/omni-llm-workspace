@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
 import { APPS, AppRail, appFromHash, BottomNav, MessagesPreview, RAIL_WIDTH, type AppId } from './AppShell'
-import Agenda, { useDraftAgenda } from './Agenda'
+import Agenda from './Agenda'
 import ChatView from './ChatView'
 const DocsView = lazy(() => import('./DocsView'))
 import { useBackClose } from '../backClose'
@@ -70,7 +70,6 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [discovering, setDiscovering] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [app, setApp] = useState<AppId>(() => appFromHash())
-  const { entries, updateAgenda } = useDraftAgenda()
   const docs = app === 'docs'
   // Once opened, Docs stays mounted behind the other apps so unsaved edits survive switching back and forth
   const [docsOpened, setDocsOpened] = useState(docs)
@@ -265,9 +264,9 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         {settingsOpen && <SettingsDialog executors={executors} onClose={() => setSettingsOpen(false)} onChanged={settingsChanged}
           onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
         {app === 'today' && <TodayView inbox={inbox} conversations={conversations} onOpenConversation={select} onCapture={capture} offline={inboxOffline}>
-          <Agenda compact entries={entries} onChange={updateAgenda} />
+          <Agenda compact onSignedOut={onSignedOut} />
         </TodayView>}
-        {app === 'calendar' && <main className="min-w-0 flex-1 overflow-y-auto"><Agenda entries={entries} onChange={updateAgenda} /></main>}
+        {app === 'calendar' && <main className="min-w-0 flex-1 overflow-y-auto"><Agenda onSignedOut={onSignedOut} /></main>}
         {app === 'messages' && <MessagesPreview />}
         {docsOpened && <div className={docs ? 'flex min-w-0 flex-1' : 'hidden'}>
           <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}><DocsView projects={projects} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile} onOpenMenu={openMenu} showMenu={false} sidebarHidden={collapsed} sideWidth={wide() ? RAIL_WIDTH : 0} onError={handle} /></Suspense>

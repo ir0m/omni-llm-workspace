@@ -76,7 +76,7 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     nav = page.get_by_role("navigation", name="アプリ")
     today = page.get_by_role("heading", name="今日", exact=True)
     expect(today).to_be_visible()
-    # Draft agenda entries are shared between Today and Calendar within the tab.
+    # Events and tasks are saved on the server, so Today and Calendar show the same ones.
     page.get_by_role("button", name="予定を追加").click()
     dialog = page.get_by_role("dialog", name="予定の入力")
     dialog.get_by_label("件名").fill("資料を読み合わせる")
@@ -114,6 +114,22 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     expect(page.get_by_text("質問をまとめる", exact=True)).to_have_count(0)
     expect(event).to_be_visible()
     page.set_viewport_size({"width": 1440, "height": 950})
+    # Still there after a reload; a task is deleted only after confirming
+    page.reload()
+    expect(event).to_be_visible()
+    nav.get_by_role("button", name="予定", exact=True).click()
+    page.get_by_role("button", name="すべてのToDo").click()
+    page.get_by_role("button", name="あとで読み返す", exact=False).click()
+    dialog = page.get_by_role("dialog", name="ToDoの入力")
+    dialog.get_by_role("button", name="削除", exact=True).click()
+    page.screenshot(path=str(artifacts / "agenda-delete.png"))
+    dialog.get_by_role("button", name="削除する").click()
+    expect(page.get_by_text("あとで読み返す", exact=True)).to_have_count(0)
+    page.reload()
+    page.get_by_role("button", name="すべてのToDo").click()
+    expect(page.get_by_text("質問をまとめる", exact=True)).to_be_visible()  # completed ones are kept
+    expect(page.get_by_text("あとで読み返す", exact=True)).to_have_count(0)
+    nav.get_by_role("button", name="今日", exact=True).click()
     nav.get_by_role("button", name="設定").click()
     page.get_by_role("button", name="入力", exact=True).click()
     trial = shown(page, "長押しを試す入力欄")
