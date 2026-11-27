@@ -336,12 +336,26 @@ uv run python -m omniws   # バックエンド（既定: 8300）
 
 開発画面のURLは起動時に表示されます。パスキーを使う場合は、そのURLも `OMNI_PUBLIC_URLS` に追加してください。開発・テスト用に `OMNI_PASSWORD` でパスワードログインを有効にすることもできます。バックエンドのポートを変えた場合は、画面側の起動時に `OMNI_API=http://127.0.0.1:別のポート` を指定します。
 
-変更後の確認:
+変更後の確認は、次の1つのコマンドでまとめて行えます。
 
 ```sh
-uv run pytest -q          # バックエンドのテスト
-(cd web && npm run build) # TypeScriptの型チェックと本番ビルド
+scripts/check        # バックエンドのテスト、TypeScriptの型チェック、本番ビルド
+scripts/check --ui   # さらに、ブラウザで Chat・Code・承認を操作してスクリーンショットを撮る
 ```
+
+- 通れば `OK`、失敗すれば `NG` と失敗した段階を表示し、0以外で終わります。
+- リポジトリの中でも、並列作業の作業フォルダの中でも動きます。
+- 作業フォルダの中には何も残しません。Python の環境は `~/.cache/omni-check/` に作り、画面は一時フォルダでビルドします。動いているサーバーの `.venv` や `web/dist` は変更しません。テストのデータフォルダも一時フォルダにします。
+- `node_modules` がない作業フォルダでは、元のフォルダのものを使います（`package-lock.json` が同じ場合）。違う場合は、キャッシュに入れ直します。
+- Node.js が `PATH` にない場合は、`~/.local/opt/node-v*/` も探します。
+- `--ui` には Chromium（`uvx --with playwright==1.56.0 playwright install chromium`）が必要です。スクリーンショットは `OMNI_CHECK_ARTIFACTS` で指定したフォルダ（なければ一時フォルダ）に保存し、失敗したときの画面は `failure.png` に残します。
+- `scripts/check --hook` は Claude Code の Stop hook 用です。まだ確認していない状態のときだけ検査し、失敗したら内容を Claude に返して作業を続けさせます。ターミナルで使う場合は、`.claude/settings.local.json` に次のように書きます（アプリの Code から動かす Claude Code は hooks を読み込みません）。
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/check --hook", "timeout": 600}]}]}}
+```
+
+個別に実行する場合は `uv run pytest -q` と `(cd web && npm run build)` です。ただし、元のフォルダで `npm run build` を実行すると、動いているサーバーが表示する `web/dist` を書き換えます。
 
 Docsのブラウザ回帰確認は `uvx --with playwright==1.56.0 python tests/browser_docs.py /tmp/omni-docs-ui` で実行できます。事前に画面をビルドし、Chromium（`uvx --with playwright==1.56.0 playwright install chromium`）、typst・tectonicとLaTeXのキャッシュを用意してください。一時プロジェクトと外部プロバイダーのないテストサーバーを使い、指定先にスクリーンショットとPDFを保存します。
 

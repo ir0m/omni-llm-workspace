@@ -14,3 +14,4 @@ web/dist/
 AGENTS.md
 CLAUDE.md
 docs/
+.claude/settings.local.json
