@@ -17,13 +17,16 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from .config import Settings
-from .projects import ProjectError, is_project, project_path
+from .projects import GITIGNORE, ProjectError, is_project, project_path
 
 TEXT_LIMIT = 256 * 1024
 EDIT_LIMIT = 2 * 1024 * 1024  # the largest text file the editor loads and saves
 IMAGE_LIMIT = 32 * 1024 * 1024  # photos from phones and cameras are often over 8 MiB
 SVG_EXTENSIONS = (".svg",)
 PDF_LIMIT = 64 * 1024 * 1024
+UPLOAD_LIMIT = 64 * 1024 * 1024
+SEARCH_FILE_LIMIT = 512 * 1024
+SEARCH_SCAN_LIMIT = 5000
 GIT_LIMIT = 2 * 1024 * 1024
 PATCH_LIMIT = 512 * 1024
 PATCH_LINES = 5000
@@ -474,3 +477,297 @@ class ProjectFiles:
         lines = patch[:PATCH_LIMIT].splitlines(keepends=True)
         return {"path": path, "patch": "".join(lines[:PATCH_LINES]),
                 "truncated": truncated or len(patch) > PATCH_LIMIT or len(lines) > PATCH_LINES}
+
+    def upload(self, path: str, data: bytes, overwrite: bool = False) -> dict:
+        """Store an uploaded binary or text file atomically inside the project."""
+        if len(data) > UPLOAD_LIMIT:
+            raise FileError(413, "64 MiBを超えるファイルはアップロードできません")
+        with self.parent(path) as (descriptor, name):
+            info = self.entry(descriptor, name)
+            if info is not None and not stat.S_ISREG(info.st_mode):
+                raise FileError(409 if stat.S_ISDIR(info.st_mode) else 403, "通常のファイルだけ保存できます")
+            if not overwrite and info is not None:
+                raise FileError(409, "同じ名前のファイルが既にあります")
+            temporary = f".{name[:200]}.{secrets.token_hex(6)}.tmp"
+            handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=descriptor)
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if overwrite:
+                    os.replace(temporary, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+                    temporary = None
+                else:
+                    os.link(temporary, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+            except FileExistsError as exc:
+                raise FileError(409, "同じ名前のファイルが既にあります") from exc
+            finally:
+                if temporary is not None:
+                    try:
+                        os.unlink(temporary, dir_fd=descriptor)
+                    except OSError:
+                        pass
+        return {"path": path, "size": len(data), "hash": content_hash(data)}
+
+    def download(self, path: str) -> tuple[bytes, str]:
+        with self.opened(path) as (descriptor, info):
+            if info.st_size > PDF_LIMIT:
+                raise FileError(413, "64 MiBを超えるファイルはダウンロードできません")
+            with os.fdopen(os.dup(descriptor), "rb") as stream:
+                data = stream.read(PDF_LIMIT + 1)
+        if len(data) > PDF_LIMIT:
+            raise FileError(413, "64 MiBを超えるファイルはダウンロードできません")
+        return data, PurePosixPath(path).name
+
+    def copy_file(self, path: str, to: str) -> dict:
+        with self.opened(path) as (descriptor, info):
+            if info.st_size > UPLOAD_LIMIT:
+                raise FileError(413, "64 MiBを超えるファイルは複製できません")
+            with os.fdopen(os.dup(descriptor), "rb") as stream:
+                data = stream.read(UPLOAD_LIMIT + 1)
+        return self.upload(to, data, overwrite=False)
+
+    def _walk_visible_files(self, *, show_hidden: bool = False) -> list[str]:
+        found: list[str] = []
+        root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack: list[tuple[int, tuple[str, ...]]] = [(root_fd, ())]
+        try:
+            while stack and len(found) < SEARCH_SCAN_LIMIT:
+                folder, where = stack.pop()
+                try:
+                    with os.scandir(folder) as scan:
+                        entries = list(scan)
+                    for entry in entries:
+                        if not show_hidden and entry.name.startswith("."):
+                            continue
+                        child = (*where, entry.name)
+                        if not self.allowed(child):
+                            continue
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(info.st_mode):
+                            if entry.name in ("node_modules", ".venv", "__pycache__", "dist", "build"):
+                                continue
+                            try:
+                                stack.append((os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder), child))
+                            except OSError:
+                                pass
+                        elif stat.S_ISREG(info.st_mode):
+                            found.append("/".join(child))
+                            if len(found) >= SEARCH_SCAN_LIMIT:
+                                break
+                finally:
+                    os.close(folder)
+        finally:
+            for folder, _ in stack:
+                os.close(folder)
+        found.sort()
+        return found
+
+    def search(self, query: str, *, mode: str = "all", limit: int = 80, show_hidden: bool = False) -> dict:
+        needle = query.strip()
+        if not needle:
+            return {"files": [], "matches": [], "truncated": False}
+        lower = needle.casefold()
+        all_files = self._walk_visible_files(show_hidden=show_hidden)
+        file_hits = [p for p in all_files if lower in p.casefold()][:limit] if mode in ("all", "name") else []
+        matches: list[dict] = []
+        truncated = False
+        if mode in ("all", "content"):
+            used_git = False
+            if (self.root / ".git").exists():
+                try:
+                    if Path(os.fsdecode(self.git("rev-parse", "--show-toplevel")).rstrip("\n")).resolve() == self.root:
+                        raw = self._git_raw("grep", "-n", "-I", "-i", "-F", "--max-count=5", "--", needle)
+                        used_git = True
+                        for line in raw.decode("utf-8", errors="replace").splitlines():
+                            parts = line.split(":", 2)
+                            if len(parts) < 3:
+                                continue
+                            rel, line_no, snippet = parts
+                            if not show_hidden and any(seg.startswith(".") for seg in PurePosixPath(rel).parts):
+                                continue
+                            try:
+                                if not self.allowed(parts_of(rel)):
+                                    continue
+                            except FileError:
+                                continue
+                            matches.append({"path": rel, "line": int(line_no), "snippet": snippet.strip()[:220]})
+                            if len(matches) >= limit:
+                                truncated = True
+                                break
+                except (FileError, ValueError):
+                    used_git = False
+            if not used_git:
+                for rel in all_files:
+                    if len(matches) >= limit:
+                        truncated = True
+                        break
+                    try:
+                        with self.opened(rel) as (fd, info):
+                            if info.st_size > SEARCH_FILE_LIMIT:
+                                continue
+                            with os.fdopen(os.dup(fd), "rb") as stream:
+                                blob = stream.read(SEARCH_FILE_LIMIT)
+                    except FileError:
+                        continue
+                    if b"\0" in blob:
+                        continue
+                    try:
+                        text = blob.decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+                    per_file = 0
+                    for idx, line in enumerate(text.splitlines(), 1):
+                        if lower in line.casefold():
+                            matches.append({"path": rel, "line": idx, "snippet": line.strip()[:220]})
+                            per_file += 1
+                            if len(matches) >= limit or per_file >= 5:
+                                break
+        return {"files": file_hits, "matches": matches, "truncated": truncated}
+
+    def pdf_page(self, path: str, page: int, *, fmt: str = "text", dpi: int = 144) -> tuple[bytes | str, str]:
+        """Extract one PDF page as compact text or PNG so AI never has to ingest an entire PDF."""
+        if page < 1 or page > 10_000:
+            raise FileError(400, "ページ番号が正しくありません")
+        data = self.pdf(path)
+        with tempfile.TemporaryDirectory(prefix="omni-pdf-") as tmp:
+            pdf_file = Path(tmp) / "doc.pdf"
+            pdf_file.write_bytes(data)
+            if fmt == "png":
+                if not shutil.which("pdftoppm"):
+                    raise FileError(503, "pdftoppm がインストールされていません")
+                out_prefix = Path(tmp) / "page"
+                proc = subprocess.run(["pdftoppm", "-png", "-r", str(max(72, min(dpi, 220))),
+                                       "-f", str(page), "-l", str(page), "-singlefile", str(pdf_file), str(out_prefix)],
+                                      capture_output=True, timeout=30)
+                png = Path(tmp) / "page.png"
+                if proc.returncode != 0 or not png.is_file():
+                    raise FileError(404, f"{page}ページを画像化できませんでした")
+                return png.read_bytes(), "image/png"
+            if not shutil.which("pdftotext"):
+                raise FileError(503, "pdftotext がインストールされていません")
+            proc = subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), str(pdf_file), "-"],
+                                  capture_output=True, text=True, timeout=20)
+            if proc.returncode != 0:
+                raise FileError(404, f"{page}ページのテキストを抽出できませんでした")
+            return proc.stdout.strip(), "text/plain; charset=utf-8"
+
+    def _git_env(self) -> dict[str, str]:
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+
+    def _git_raw(self, *args: str, timeout: int = 15, ok_codes: tuple[int, ...] = (0, 1)) -> bytes:
+        command = ["git", "--no-pager", "--no-optional-locks", "--literal-pathspecs", "-C", str(self.root),
+                   "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args]
+        try:
+            with tempfile.TemporaryFile() as output:
+                result = subprocess.run(command, stdout=output, stderr=subprocess.PIPE, env=self._git_env(), timeout=timeout)
+                if result.returncode not in ok_codes:
+                    err = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
+                    raise FileError(409, err[-1] if err else "Git 操作に失敗しました")
+                output.seek(0)
+                return output.read(GIT_LIMIT)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise FileError(503, "Git の操作が時間内に完了しませんでした") from exc
+
+    def _ensure_own_repo(self) -> None:
+        if not (self.root / ".git").exists():
+            raise FileError(400, "このプロジェクトは Git 管理されていません")
+        if Path(os.fsdecode(self.git("rev-parse", "--show-toplevel")).rstrip("\n")).resolve() != self.root:
+            raise FileError(403, "プロジェクトの外側のGitリポジトリは操作できません")
+
+    def git_init(self, *, gitignore: bool = True, initial_commit: bool = True) -> dict:
+        if (self.root / ".git").exists():
+            return {"initialized": False, "is_git": True}
+        self._git_raw("init", "-b", "main", ok_codes=(0,))
+        if gitignore and not (self.root / ".gitignore").exists():
+            self.write(".gitignore", GITIGNORE, None, True)
+        if initial_commit:
+            visible_files = self._walk_visible_files(show_hidden=True)
+            if visible_files:
+                self._git_raw("add", "--", *visible_files, ok_codes=(0,))
+                self._git_raw("-c", "user.name=OmniLLMWorkspace", "-c", "user.email=local@omni.invalid",
+                              "commit", "-m", "Initial commit", ok_codes=(0, 1))
+        return {"initialized": True, "is_git": True}
+
+    def git_log(self, limit: int = 20) -> dict:
+        if not (self.root / ".git").exists():
+            return {"is_git": False, "commits": []}
+        self._ensure_own_repo()
+        raw = self._git_raw("log", f"-n{max(1, min(limit, 100))}", "--format=%H%x1f%h%x1f%ct%x1f%an%x1f%s", ok_codes=(0, 128))
+        commits = []
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            parts = line.split("\x1f")
+            if len(parts) == 5:
+                commits.append({"hash": parts[0], "short": parts[1], "at": int(parts[2]) * 1000,
+                                "author": parts[3], "subject": parts[4]})
+        return {"is_git": True, "commits": commits}
+
+    def git_stage(self, paths: list[str] | None = None) -> dict:
+        self._ensure_own_repo()
+        if paths is None:
+            changed = self.changes()
+            targets = list(dict.fromkeys(
+                item["path"] for key in ("unstaged", "untracked") for item in changed.get(key, [])
+            ))
+        else:
+            targets = []
+            for p in paths:
+                parts = parts_of(p)
+                if not self.allowed(parts):
+                    raise FileError(403, f"このパスはステージできません: {p}")
+                targets.append("/".join(parts))
+        if targets:
+            self._git_raw("add", "--", *targets, ok_codes=(0,))
+        return self.changes()
+
+    def git_unstage(self, paths: list[str] | None = None) -> dict:
+        self._ensure_own_repo()
+        if paths is None:
+            self._git_raw("reset", "HEAD", ok_codes=(0, 1, 128))
+        else:
+            clean = ["/".join(parts_of(p)) for p in paths]
+            for p in clean:
+                if not self.allowed(parts_of(p)):
+                    raise FileError(403, f"このパスは操作できません: {p}")
+            if clean:
+                self._git_raw("reset", "HEAD", "--", *clean, ok_codes=(0, 1, 128))
+        return self.changes()
+
+    def git_commit(self, message: str) -> dict:
+        self._ensure_own_repo()
+        subject = message.strip()
+        if not subject:
+            raise FileError(400, "コミットメッセージを入力してください")
+        # Refuse committing if any staged file is private/secret
+        staged_raw = self._git_raw("diff", "--cached", "--name-only", "-z", ok_codes=(0,))
+        staged_paths = [os.fsdecode(item) for item in staged_raw.split(b"\0") if item]
+        if not staged_paths:
+            raise FileError(400, "ステージ済みの変更がありません")
+        for p in staged_paths:
+            if not self.allowed(parts_of(p)):
+                raise FileError(403, f"秘密情報または対象外のファイルがステージされています: {p}")
+        # Check whether repo has local user.name/email; fall back cleanly if unset
+        name_ok = bool(self._git_raw("config", "--local", "user.name", ok_codes=(0, 1)).strip())
+        email_ok = bool(self._git_raw("config", "--local", "user.email", ok_codes=(0, 1)).strip())
+        extra: list[str] = []
+        if not name_ok:
+            extra += ["-c", "user.name=OmniLLMWorkspace"]
+        if not email_ok:
+            extra += ["-c", "user.email=local@omni.invalid"]
+        self._git_raw(*extra, "commit", "-m", subject, ok_codes=(0,))
+        head = self._git_raw("rev-parse", "--short", "HEAD", ok_codes=(0,)).decode().strip()
+        return {"ok": True, "short": head, "subject": subject, "files": len(staged_paths)}
+
+    def git_restore(self, path: str) -> dict:
+        self._ensure_own_repo()
+        parts = parts_of(path)
+        if not self.allowed(parts):
+            raise FileError(403, "このパスは操作できません")
+        clean = "/".join(parts)
+        self._git_raw("checkout", "--", clean, ok_codes=(0,))
+        return self.changes()

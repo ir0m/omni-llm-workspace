@@ -4,7 +4,8 @@ import { lazy, Suspense } from 'react'
 import WorktreePanel from './WorktreePanel'
 import { PANEL, Resizer, useWidth, widthVar } from '../resize'
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
-import { api, type ChangeStage, type FileDiff, type FilePreview, type FileTree, type ProjectChanges } from '../api'
+const ScriptsPanel = lazy(() => import('./ScriptsPanel'))
+import { api, type AiContextPack, type ChangeStage, type FileDiff, type FilePreview, type FileTree, type ProjectChanges } from '../api'
 
 const STAGES: { key: ChangeStage; label: string }[] = [
   { key: 'unstaged', label: '未ステージ' }, { key: 'staged', label: 'ステージ済み' }, { key: 'untracked', label: '未追跡' },
@@ -91,9 +92,9 @@ export function Tree(props: TreeProps) {
   </>
 }
 
-export default function ProjectPanel({ project, revision, capabilities, others = 0, onChanged, onClose }: { project: string; revision: number; capabilities: string[]; others?: number; onChanged: () => void; onClose: () => void }) {
+export default function ProjectPanel({ project, revision, capabilities, others = 0, onAskAi, onChanged, onClose }: { project: string; revision: number; capabilities: string[]; others?: number; onAskAi?: (pack: AiContextPack) => void; onChanged: () => void; onClose: () => void }) {
   const size = useWidth('panel', PANEL, others)
-  const [tab, setTab] = useState<'files' | 'diff' | 'terminal' | 'worktrees'>('files')
+  const [tab, setTab] = useState<'files' | 'diff' | 'terminal' | 'scripts' | 'worktrees'>('files')
   const [refresh, setRefresh] = useState(0)
   const version = revision + refresh
   const [filePath, setFilePath] = useState<string | null>(null)
@@ -107,8 +108,9 @@ export default function ProjectPanel({ project, revision, capabilities, others =
   const [mobile, setMobile] = useState(() => !window.matchMedia('(min-width: 1024px)').matches)
   const panel = useRef<HTMLElement>(null)
   const close = useRef<HTMLButtonElement>(null)
-  const tabs: ('files' | 'diff' | 'terminal' | 'worktrees')[] = ['files', 'diff']
+  const tabs: ('files' | 'diff' | 'terminal' | 'scripts' | 'worktrees')[] = ['files', 'diff']
   if (capabilities.includes('terminal')) tabs.push('terminal')
+  if (capabilities.includes('scripts')) tabs.push('scripts')
   if (capabilities.includes('worktrees')) tabs.push('worktrees')
   const selected = tab === 'files' ? filePath : tab === 'diff' ? change?.path : null
 
@@ -190,12 +192,14 @@ export default function ProjectPanel({ project, revision, capabilities, others =
       }}>
       {tabs.map((value) => <button key={value} role="tab" data-tab={value}
         id={`project-tab-${value}`} aria-controls="project-tab-content" aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
-        onClick={() => setTab(value)} className={`flex-1 border-b-2 px-3 py-2 text-sm ${tab === value ? 'border-accent text-accent' : 'border-transparent text-muted'}`}>
-        {value === 'files' ? 'ファイル' : value === 'diff' ? '差分' : value === 'terminal' ? '端末' : '並列作業'}
+        onClick={() => setTab(value)} className={`flex-1 border-b-2 px-2 py-2 text-xs sm:text-sm ${tab === value ? 'border-accent text-accent' : 'border-transparent text-muted'}`}>
+        {value === 'files' ? 'ファイル' : value === 'diff' ? '差分' : value === 'terminal' ? '端末' : value === 'scripts' ? '実行' : '並列作業'}
       </button>)}
     </div>
     <div id="project-tab-content" role="tabpanel" aria-labelledby={`project-tab-${tab}`} className="flex min-h-0 flex-1 flex-col">
-      {tab === 'terminal' ? <Suspense fallback={<p className="p-3">読み込み中…</p>}><TerminalPanel project={project} /></Suspense> : tab === 'worktrees' ? <WorktreePanel project={project} onChanged={onChanged} /> : <>
+      {tab === 'terminal' ? <Suspense fallback={<p className="p-3">読み込み中…</p>}><TerminalPanel project={project} /></Suspense>
+        : tab === 'scripts' ? <Suspense fallback={<p className="p-3">読み込み中…</p>}><ScriptsPanel project={project} onAskAi={onAskAi} /></Suspense>
+        : tab === 'worktrees' ? <WorktreePanel project={project} onChanged={onChanged} /> : <>
       <div className="max-h-[38%] min-h-24 shrink-0 overflow-y-auto border-b border-border py-1" aria-label={tab === 'files' ? 'ファイル一覧' : '変更ファイル一覧'}>
         {tab === 'files' ? <Tree project={project} path="" depth={0} version={version} selected={filePath} onSelect={setFilePath} /> : <>
           {listError && <p role="alert" className="p-3 text-sm text-danger">{listError}</p>}

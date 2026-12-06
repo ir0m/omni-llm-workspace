@@ -54,7 +54,7 @@ async def list_executors(request: Request, refresh: bool = False):
             overview.insert(position, await claude_entry(agent, refresh))
     agy = state.agents.get("agy")
     if agy is not None and agy.executable:
-        overview.insert(0, await agy_entry(agy))
+        overview.insert(0, await agy_entry(agy, refresh))
     # The model and effort a new conversation starts with, chosen in the settings screen
     with state.sessions() as session:
         defaults = app_settings.read(session, app_settings.MODEL_DEFAULTS, {})
@@ -88,13 +88,24 @@ async def claude_entry(agent, refresh: bool) -> dict:
     return entry
 
 
-async def agy_entry(agy) -> dict:
+async def agy_entry(agy, refresh: bool = False) -> dict:
     """Antigravity CLI with its own Google login. Listed when installed; usable only with OMNI_ALLOW_AGY."""
     entry = {"id": "agy", "label": "Antigravity（agy）", "kind": "subscription", "configured": agy.installed(),
              "setting": "OMNI_ALLOW_AGY=true", "error": None, "modes": ["chat", "code"], "code_via": None,
              "models": [], "usage": None, "note": "個人利用・自己責任"}
     if agy.installed():
-        entry["models"] = [model.to_dict() for model in await agy.list_models()]
+        entry["models"] = [model.to_dict() for model in await agy.list_models(refresh=refresh)]
+        if refresh:
+            await agy.refresh_usage(force=True)
+        else:
+            await agy.usage_ready()
+            if agy.usage() is None and agy.signed_in:
+                agy.schedule_usage_refresh()
+                await agy.usage_ready()
+        entry["usage"] = agy.usage()
+        plan = (entry["usage"] or {}).get("plan") or getattr(agy, "tier", None)
+        if plan:
+            entry["label"] = f"Antigravity（{plan}）"
     return entry
 
 
@@ -121,7 +132,7 @@ def config(request: Request):
     state = request.app.state
     settings = state.settings
     return {"approval_default": settings.omni_approval_default, "approval_max": settings.omni_approval_max,
-            "capabilities": ["native_sessions", "project_files", "settings", "run_input", "terminal", "worktrees", "native_session_actions", "agy", "mcp", "context", "file_edit", "compile"], "restart_required": restart_required(state),
+            "capabilities": ["native_sessions", "project_files", "settings", "run_input", "terminal", "worktrees", "native_session_actions", "agy", "mcp", "context", "file_edit", "compile", "shared_log", "git_actions", "scripts"], "restart_required": restart_required(state),
             "allow_shell": settings.omni_allow_shell, "allow_network": settings.omni_allow_network, "shell_deny": settings.shell_deny(),
             "allow_opencode_free": settings.omni_allow_opencode_free,
             "allow_claude_subscription": settings.omni_allow_claude_subscription,

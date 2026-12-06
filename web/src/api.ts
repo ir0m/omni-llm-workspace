@@ -232,6 +232,8 @@ export type Accounts = {
     email?: string | null; plan?: string | null; workspace?: string | null; usage?: SubscriptionUsage | null }
   claude: { allowed: boolean; signed_in: boolean; error: string | null; plan?: string | null; email?: string | null
     usage?: SubscriptionUsage | null }
+  agy?: { installed: boolean; allowed: boolean; signed_in: boolean; error: string | null; plan?: string | null
+    usage?: SubscriptionUsage | null }
   model_defaults: Record<string, { model: string; effort: string | null }>
 }
 export type ServerStatus = {
@@ -310,6 +312,51 @@ export type InboxApproval = InboxRun & {
   diff: string | null; plan: string | null
 }
 export type Inbox = { approvals: InboxApproval[]; working: InboxRun[] }
+
+export type SharedLogEntry = {
+  id: string
+  at: number
+  kind: 'run' | 'script' | 'git' | 'note' | 'decision' | 'lesson'
+  project: string | null
+  source: string
+  title: string
+  summary: string
+  tags: string[]
+  meta: Record<string, unknown>
+}
+export type SharedLogResponse = { entries: SharedLogEntry[]; digest: string }
+
+export type ProjectSearchResult = {
+  files: string[]
+  matches: { path: string; line: number; snippet: string }[]
+  truncated: boolean
+}
+
+export type GitCommit = { hash: string; short: string; at: number; author: string; subject: string }
+
+export type TerminalSession = { id: string; project: string; title: string; created_at: number; alive: boolean; attached: number }
+
+export type DiscoveredScript = { id: string; name: string; command: string; source: string }
+export type SavedScript = { id: string; name: string; command: string; project: string | null }
+export type ProjectScripts = { enabled: boolean; discovered: DiscoveredScript[]; saved: SavedScript[] }
+export type ScriptRunResult = {
+  ok: boolean; exit_code: number; timed_out: boolean; duration: number
+  output: string; error_excerpt: string; truncated: boolean
+}
+
+/** Compact context handed from any app/view into the global AI panel to avoid wasting tokens. */
+export type AiContextPack = {
+  sourceLabel: string
+  project: string | null
+  mode: Mode
+  promptPrefix: string
+  /** Optional quick prompt suggestions tailored to the active view */
+  presets: { label: string; prompt: string }[]
+  /** Optional PNG blob (e.g., handwritten canvas or scanned PDF page) attached only when needed */
+  imageBlob?: () => Promise<{ blob: Blob; name: string } | null>
+  /** Human-readable token/size hint shown before sending */
+  summary: string
+}
 
 const DETAIL_TEXT: Record<string, string> = {
   conversation_not_found: 'この会話は見つかりません（削除された可能性があります）',
@@ -484,6 +531,61 @@ export const api = {
   createProject: (body: { name: string; git_init: boolean; readme: boolean; gitignore: boolean }) =>
     request<{ name: string }>('POST', '/api/projects', body),
   cloneProject: (body: { url: string; name?: string }) => request<{ name: string }>('POST', '/api/projects/clone', body),
+  uploadProjectFile: async (project: string, file: Blob, name: string, folder = '', overwrite = false): Promise<SavedFile> => {
+    const form = new FormData()
+    form.append('file', file, name)
+    form.append('folder', folder)
+    form.append('overwrite', String(overwrite))
+    const response = await fetch(`/api/projects/${projectPath(project)}/upload`, { method: 'POST', credentials: 'same-origin', body: form })
+    if (!response.ok) throw await failure(response)
+    return response.json() as Promise<SavedFile>
+  },
+  downloadUrl: (project: string, path: string) =>
+    `/api/projects/${projectPath(project)}/download?${new URLSearchParams({ path })}`,
+  copyFile: (project: string, path: string, to: string) =>
+    request<SavedFile>('POST', `/api/projects/${projectPath(project)}/copy`, { path, to }),
+  searchProject: (project: string, q: string, mode: 'all' | 'name' | 'content' = 'all', showHidden = false) =>
+    request<ProjectSearchResult>('GET', `/api/projects/${projectPath(project)}/search?${new URLSearchParams({ q, mode, show_hidden: String(showHidden) })}`),
+  pdfPageText: (project: string, path: string, page: number) =>
+    request<{ path: string; page: number; text: string }>('GET', `/api/projects/${projectPath(project)}/pdf-page?${new URLSearchParams({ path, page: String(page), fmt: 'text' })}`),
+  pdfPagePngUrl: (project: string, path: string, page: number, dpi = 144) =>
+    `/api/projects/${projectPath(project)}/pdf-page?${new URLSearchParams({ path, page: String(page), fmt: 'png', dpi: String(dpi) })}`,
+  gitInit: (project: string, gitignore = true, initial_commit = true) =>
+    request<{ initialized: boolean; is_git: boolean }>('POST', `/api/projects/${projectPath(project)}/git/init`, { gitignore, initial_commit }),
+  gitLog: (project: string, limit = 20) =>
+    request<{ is_git: boolean; commits: GitCommit[] }>('GET', `/api/projects/${projectPath(project)}/git/log?limit=${limit}`),
+  gitStage: (project: string, paths: string[] | null = null) =>
+    request<ProjectChanges>('POST', `/api/projects/${projectPath(project)}/git/stage`, { paths }),
+  gitUnstage: (project: string, paths: string[] | null = null) =>
+    request<ProjectChanges>('POST', `/api/projects/${projectPath(project)}/git/unstage`, { paths }),
+  gitCommit: (project: string, message: string) =>
+    request<{ ok: boolean; short: string; subject: string; files: number }>('POST', `/api/projects/${projectPath(project)}/git/commit`, { message }),
+  gitRestore: (project: string, path: string) =>
+    request<ProjectChanges>('POST', `/api/projects/${projectPath(project)}/git/restore`, { path }),
+  sharedLog: (params: { project?: string; kind?: string; q?: string; limit?: number; max_chars?: number } = {}) => {
+    const query = new URLSearchParams()
+    if (params.project) query.set('project', params.project)
+    if (params.kind) query.set('kind', params.kind)
+    if (params.q) query.set('q', params.q)
+    if (params.limit) query.set('limit', String(params.limit))
+    if (params.max_chars) query.set('max_chars', String(params.max_chars))
+    return request<SharedLogResponse>('GET', `/api/shared-log?${query}`)
+  },
+  addSharedLog: (body: { kind: 'note' | 'decision' | 'lesson'; title: string; summary?: string; project?: string | null; tags?: string[] }) =>
+    request<SharedLogEntry>('POST', '/api/shared-log', body),
+  deleteSharedLog: (id: string) => request<{ ok: boolean }>('DELETE', `/api/shared-log/${encodeURIComponent(id)}`),
+  terminals: (project: string) => request<{ enabled: boolean; sessions: TerminalSession[] }>('GET', `/api/projects/${projectPath(project)}/terminals`),
+  createTerminal: (project: string, title?: string) =>
+    request<TerminalSession>('POST', `/api/projects/${projectPath(project)}/terminals`, { title: title ?? null }),
+  deleteTerminal: (project: string, sessionId: string) =>
+    request<{ ok: boolean }>('DELETE', `/api/projects/${projectPath(project)}/terminals/${encodeURIComponent(sessionId)}`),
+  projectScripts: (project: string) => request<ProjectScripts>('GET', `/api/projects/${projectPath(project)}/scripts`),
+  runScript: (project: string, command: string, label?: string, timeout = 60) =>
+    request<ScriptRunResult>('POST', `/api/projects/${projectPath(project)}/scripts/run`, { command, label: label ?? null, timeout }),
+  savedScripts: () => request<{ saved: SavedScript[] }>('GET', '/api/scripts/saved'),
+  saveScript: (body: { name: string; command: string; project?: string | null }) =>
+    request<SavedScript>('POST', '/api/scripts/saved', body),
+  deleteSavedScript: (id: string) => request<{ ok: boolean }>('DELETE', `/api/scripts/saved/${encodeURIComponent(id)}`),
 }
 
 export const errorText: Record<string, string> = {

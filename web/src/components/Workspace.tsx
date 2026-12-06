@@ -1,11 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
+import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
 import { APPS, AppRail, appFromHash, BottomNav, MessagesPreview, RAIL_WIDTH, type AppId } from './AppShell'
 import Agenda from './Agenda'
+import AiDrawer from './AiDrawer'
 import ChatView from './ChatView'
+import CommandPalette from './CommandPalette'
 const DocsView = lazy(() => import('./DocsView'))
 import { useBackClose } from '../backClose'
 import SettingsDialog from './SettingsDialog'
+import SharedLogPanel from './SharedLogPanel'
 import Sidebar from './Sidebar'
 import TodayView from './TodayView'
 import { SIDEBAR, useWidth } from '../resize'
@@ -69,6 +72,10 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [error, setError] = useState<string | null>(null)
   const [discovering, setDiscovering] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiContext, setAiContext] = useState<AiContextPack | null>(null)
+  const [docsProject, setDocsProject] = useState<{ name: string; tick: number } | null>(null)
   const [app, setApp] = useState<AppId>(() => appFromHash())
   const docs = app === 'docs'
   // Once opened, Docs stays mounted behind the other apps so unsaved edits survive switching back and forth
@@ -225,6 +232,27 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     setFocusNew(true)
   }, [startNew])
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const openAiWith = useCallback((pack: AiContextPack) => {
+    setAiContext(pack)
+    setAiOpen(true)
+  }, [])
+
+  const openDocsProject = useCallback((name: string) => {
+    setDocsProject({ name, tick: Date.now() })
+    openApp('docs')
+  }, [openApp])
+
   const openSettings = config?.capabilities?.includes('settings') ? () => { setSettingsOpen(true); setDrawerOpen(false) } : null
 
   return (
@@ -233,7 +261,8 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         <span className="flex-1 whitespace-pre-wrap">{error}</span>
         <button onClick={closeError} className="shrink-0 text-muted">閉じる</button>
       </div>}
-      <AppRail app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings} />
+      <AppRail app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings}
+        onOpenCommand={() => setPaletteOpen(true)} aiOpen={aiOpen} onToggleAi={() => setAiOpen((v) => !v)} />
       <div className="flex min-h-0 min-w-0 flex-1">
         {app === 'ai' && <Sidebar
           nativeActions={config?.capabilities?.includes('native_session_actions') ?? false}
@@ -265,11 +294,16 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
         {app === 'today' && <TodayView inbox={inbox} conversations={conversations} onOpenConversation={select} onCapture={capture} offline={inboxOffline}>
           <Agenda compact onSignedOut={onSignedOut} />
+          <SharedLogPanel projects={projects} />
         </TodayView>}
         {app === 'calendar' && <main className="min-w-0 flex-1 overflow-y-auto"><Agenda onSignedOut={onSignedOut} /></main>}
         {app === 'messages' && <MessagesPreview />}
         {docsOpened && <div className={docs ? 'flex min-w-0 flex-1' : 'hidden'}>
-          <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}><DocsView projects={projects} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile} onOpenMenu={openMenu} showMenu={false} sidebarHidden={collapsed} sideWidth={wide() ? RAIL_WIDTH : 0} onError={handle} /></Suspense>
+          <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}>
+            <DocsView projects={projects} initialProject={docsProject} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile}
+              onOpenMenu={openMenu} showMenu={false} sidebarHidden={collapsed} sideWidth={wide() ? RAIL_WIDTH : 0}
+              onProjectsChanged={loadProjects} onAskAi={openAiWith} onError={handle} />
+          </Suspense>
         </div>}
         <div className={app === 'ai' ? 'flex min-w-0 flex-1' : 'hidden'}>
         <ChatView
@@ -287,11 +321,18 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           onSelect={select}
           onChanged={refresh}
           onRunFinished={() => loadExecutors(false)}
+          onAskAi={openAiWith}
           onError={handle}
         />
         </div>
+        <AiDrawer open={aiOpen} onClose={() => setAiOpen(false)} executors={executors} context={aiContext}
+          onOpenConversation={select} onChanged={refresh} onError={handle} />
       </div>
-      <BottomNav app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings} onCapture={capture} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} conversations={conversations} projects={projects}
+        onOpenApp={openApp} onOpenConversation={select} onOpenProject={openDocsProject} onOpenSettings={openSettings}
+        onToggleAi={() => setAiOpen((v) => !v)} onNewChat={capture} />
+      <BottomNav app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings}
+        onOpenCommand={() => setPaletteOpen(true)} onToggleAi={() => setAiOpen((v) => !v)} onCapture={capture} />
     </div>
   )
 }

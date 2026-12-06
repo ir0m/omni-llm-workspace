@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, File as FileIcon, FolderOpen, Menu, Mic, MicOff, Paperclip, RefreshCw, Square, Timer, Wrench, X } from 'lucide-react'
 import {
-  api, attachmentsOf, attachmentUrl, textOf, type AppConfig, type AttachmentInfo, type ApprovalMode, type Draft, type Executor, type Mode,
+  api, attachmentsOf, attachmentUrl, textOf, type AiContextPack, type AppConfig, type AttachmentInfo, type ApprovalMode, type Draft, type Executor, type Mode,
   type McpServer, type PermissionAsk, type ProjectList, type Target,
 } from '../api'
 import { useConversation } from '../useConversation'
@@ -91,6 +91,7 @@ type Props = {
   onSelect: (id: string | null) => void
   onChanged: () => void
   onRunFinished: () => void
+  onAskAi?: (pack: AiContextPack) => void
   onError: (error: unknown) => void
 }
 
@@ -706,7 +707,7 @@ export default function ChatView(props: Props) {
         <UsageMeter executor={executor} />
       </div>
     </main>
-    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
+    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} onAskAi={props.onAskAi} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
     </div>
   )
 }

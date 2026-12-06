@@ -41,11 +41,11 @@ export function usageLabel(executor: Executor): string {
   return `${high ? ' ⚠' : ''} ${windows.map((window) => `${window.label}${amount(window)}`).join(' ')}`
 }
 
-export function UsageRow({ window }: { window: UsageWindow }) {
+export function UsageRow({ window, wide }: { window: UsageWindow; wide?: boolean }) {
   const percent = effective(window)
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-      <span className="min-w-10 shrink-0">{window.label}</span>
+      <span className={`${wide ? 'min-w-28' : 'min-w-10'} shrink-0`}>{window.label}</span>
       <span className="h-1.5 w-20 overflow-hidden rounded-full bg-raised" aria-hidden>
         <span className={`block h-full ${tone(percent)}`} style={{ width: `${Math.max(0, Math.min(100, percent ?? 0))}%` }} />
       </span>
@@ -60,10 +60,11 @@ export function UsageRow({ window }: { window: UsageWindow }) {
 export default function UsageMeter({ executor }: { executor: Executor | undefined }) {
   const windows = executor?.usage?.windows ?? []
   if (!executor || windows.length === 0) return null
+  const wide = windows.some((window) => window.label.length > 4)
   return (
     <div className="mx-auto mt-1.5 flex max-w-3xl flex-wrap items-start gap-x-4 gap-y-0.5 px-2 text-[11px] text-muted">
       <span className="font-medium">{executor.label}</span>
-      <div className="space-y-0.5">{windows.map((window) => <UsageRow key={window.label} window={window} />)}</div>
+      <div className="space-y-0.5">{windows.map((window) => <UsageRow key={window.label} window={window} wide={wide} />)}</div>
     </div>
   )
 }

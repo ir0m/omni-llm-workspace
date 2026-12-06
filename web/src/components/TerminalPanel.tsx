@@ -1,30 +1,69 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Plus, X } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { api, projectPath } from '../api'
+import { api, projectPath, type TerminalSession } from '../api'
 
 export default function TerminalPanel({ project }: { project: string }) {
   const host = useRef<HTMLDivElement>(null)
   const socket = useRef<WebSocket | null>(null)
   const terminal = useRef<Terminal | null>(null)
   const [enabled, setEnabled] = useState(false)
-  const [open, setOpen] = useState(false)
+  const [sessions, setSessions] = useState<TerminalSession[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
   const [status, setStatus] = useState('確認中…')
-  useEffect(() => {
-    let live = true
-    api.terminal(project).then((data) => { if (live) { setEnabled(data.enabled); setStatus(data.enabled ? '未接続' : '端末は無効です。OMNI_ALLOW_TERMINAL=true の設定が必要です。') } })
-      .catch((e) => { if (live) setStatus(e.message) })
-    return () => { live = false }
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await api.terminals(project)
+      setEnabled(data.enabled)
+      setSessions(data.sessions)
+      if (!data.enabled) {
+        setStatus('端末は無効です。OMNI_ALLOW_TERMINAL=true の設定が必要です。')
+        setActiveId(null)
+      } else {
+        setActiveId((current) => (current && data.sessions.some((s) => s.id === current) ? current : data.sessions[0]?.id ?? null))
+        if (!data.sessions.length) setStatus('未接続（「新しいシェル」で開始）')
+      }
+    } catch (caught) {
+      setStatus(caught instanceof Error ? caught.message : '端末状態を確認できませんでした')
+    }
   }, [project])
+
+  useEffect(() => { void refresh() }, [refresh])
+
+  async function addSession() {
+    try {
+      const created = await api.createTerminal(project)
+      setSessions((prev) => [...prev, created])
+      setActiveId(created.id)
+    } catch (caught) {
+      setStatus(caught instanceof Error ? caught.message : 'シェルを開始できませんでした')
+    }
+  }
+
+  async function killSession(id: string) {
+    try {
+      await api.deleteTerminal(project, id)
+    } catch { /* ignore */ }
+    setSessions((prev) => {
+      const next = prev.filter((item) => item.id !== id)
+      setActiveId((cur) => (cur === id ? next[0]?.id ?? null : cur))
+      if (!next.length) setStatus('未接続（「新しいシェル」で開始）')
+      return next
+    })
+  }
+
   useEffect(() => {
-    if (!open || !host.current) return
-    const term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 2000, disableStdin: true, theme: { background: '#101014' } })
+    if (!activeId || !host.current) return
+    const term = new Terminal({ fontSize: 13, cursorBlink: true, scrollback: 3000, disableStdin: true, theme: { background: '#101014' } })
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(host.current)
     terminal.current = term
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/projects/${projectPath(project)}/terminal/ws`)
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const ws = new WebSocket(`${proto}//${location.host}/api/projects/${projectPath(project)}/terminal/ws?session=${encodeURIComponent(activeId)}`)
     ws.binaryType = 'arraybuffer'
     socket.current = ws
     setStatus('接続中…')
@@ -33,9 +72,13 @@ export default function TerminalPanel({ project }: { project: string }) {
       fit.fit()
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
     }
-    ws.onopen = () => { term.options.disableStdin = false; setStatus('接続中'); resize(); term.focus() }
+    ws.onopen = () => { term.options.disableStdin = false; setStatus('接続中（タブ切替しても維持）'); resize(); term.focus() }
     ws.onmessage = (event) => term.write(new Uint8Array(event.data))
-    ws.onclose = (event) => { term.options.disableStdin = true; setStatus(event.code === 1000 ? '終了しました。再接続するには一度「終了」を押してください' : '切断されました。ログイン状態と端末の許可を確認して再接続してください'); socket.current = null }
+    ws.onclose = (event) => {
+      term.options.disableStdin = true
+      setStatus(event.code === 1000 ? '切断されました（再選択で再接続できます）' : '終了または切断されました')
+      socket.current = null
+    }
     ws.onerror = () => setStatus('接続できません。ログイン状態と端末の許可を確認してください')
     const input = term.onData((data) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'input', data })) })
     const observer = new ResizeObserver(resize)
@@ -44,17 +87,30 @@ export default function TerminalPanel({ project }: { project: string }) {
       observer.disconnect(); input.dispose(); ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.onopen = null
       ws.close(); socket.current = null; terminal.current = null; term.dispose()
     }
-  }, [open, project])
+  }, [activeId, project])
+
   function key(data: string) {
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: 'input', data }))
     terminal.current?.focus()
   }
+
   return <div className="flex min-h-0 flex-1 flex-col" onKeyDown={(e) => e.stopPropagation()}>
-    <div className="flex items-center gap-2 p-2 text-xs">
-      <span role="status" className="flex-1">{status}</span>
-      <button disabled={!enabled && !open} className="rounded border border-border px-3 py-2 disabled:opacity-50" onClick={() => setOpen(!open)}>{open ? '終了' : '接続'}</button>
+    <div className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1.5 text-xs">
+      {sessions.map((item) => (
+        <div key={item.id} className={`flex items-center rounded-lg border ${activeId === item.id ? 'border-accent bg-raised text-fg' : 'border-border text-muted'}`}>
+          <button onClick={() => setActiveId(item.id)} className="px-2 py-1">{item.title}</button>
+          <button onClick={() => void killSession(item.id)} aria-label={`${item.title} を終了`} title="シェルを終了" className="pr-1.5 text-muted hover:text-danger">
+            <X className="size-3" />
+          </button>
+        </div>
+      ))}
+      <button disabled={!enabled} onClick={() => void addSession()}
+        className="flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-muted hover:text-fg disabled:opacity-40">
+        <Plus className="size-3.5" />新しいシェル
+      </button>
+      <span role="status" className="ml-auto truncate text-muted">{status}</span>
     </div>
-    <p className="px-2 pb-2 text-xs text-muted">サーバーユーザーとして直接操作します。タブの切り替え・画面を閉じる操作で端末内の実行も終了します。</p>
+    <p className="px-2 py-1 text-[11px] text-muted">永続セッション: タブを切り替えても実行を維持します。終了するときはタブの × を押してください。</p>
     <div ref={host} className="min-h-0 flex-1 overflow-hidden bg-[#101014] p-1" />
     <div className="grid grid-cols-8 gap-1 p-2">
       {([['Ctrl+C', '\x03'], ['Ctrl+D', '\x04'], ['Esc', '\x1b'], ['Tab', '\t'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C']] as const).map(([label, data]) =>

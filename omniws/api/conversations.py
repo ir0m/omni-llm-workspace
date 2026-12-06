@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from .. import context as context_state
-from .. import mcp_tools, native_actions, projects
+from .. import mcp_tools, native_actions, projects, shared_log
 from ..auth import load_secret
 from ..agents import policy
 from ..agents.base import Agent, Turn
@@ -479,6 +479,7 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
     def save(status: str, content: list[dict], usage: dict | None, error: dict | None) -> None:
         try:
             _save(status, content, usage, error)
+            log_run(status, usage, error)
         finally:
             if send_token:
                 external_sessions.end_send(send_token)
@@ -515,6 +516,30 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
             if prepared["temporary"] or not native_box["id"]:
                 return
             store_native(session)
+
+    def log_run(status: str, usage: dict | None, error: dict | None) -> None:
+        if prepared["temporary"] or status not in ("complete", "error"):
+            return
+        try:
+            in_tok = int((usage or {}).get("inputTokens") or 0)
+            out_tok = int((usage or {}).get("outputTokens") or 0)
+            tok = f"入力{in_tok} / 出力{out_tok}" if (in_tok or out_tok) else ""
+            summary = f"{body.provider}/{body.model}" + (f" · {tok}" if tok else "")
+            if status == "error" and error:
+                summary += f" · エラー: {error.get('message') or error.get('code') or 'unknown'}"
+            title = (body.text.strip().splitlines()[0] if body.text.strip() else "応答")[:120]
+            shared_log.append(
+                settings.omni_data_dir,
+                kind="run",
+                project=project,
+                source=body.provider,
+                title=title,
+                summary=summary,
+                meta={"status": status, "provider": body.provider, "model": body.model,
+                      "effort": body.effort, "conversation_id": conversation_id, "usage": usage or {}},
+            )
+        except Exception:
+            log.exception("recording shared log for %s failed", conversation_id)
 
     async def after_finish(finished: Run) -> None:
         # Serialized with ordinary sends, refreshes and cancelling queue entries.

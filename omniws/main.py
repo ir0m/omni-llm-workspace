@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, app_settings
-from .api import agenda, attachments, conversations, executors, inbox, inputs, projects, runs, sessions, terminals, worktrees
+from .api import agenda, attachments, conversations, executors, inbox, inputs, projects, runs, scripts, sessions, shared_log, terminals, worktrees
 from .api import settings as settings_api
 from .auth import Auth, OriginCheck, SecurityHeaders, require_user
 from .auth import router as auth_router
@@ -82,6 +82,7 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await terminals.close_all_sessions(app.state)
             try:
                 agents_to_close = [(name, agent) for name, agent in app.state.agents.items() if hasattr(agent, "close")]
                 results = await asyncio.gather(*(agent.close() for _, agent in agents_to_close), return_exceptions=True)
@@ -116,8 +117,8 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
     app.include_router(health)
     app.include_router(auth_router)
     signed_in = [Depends(require_user)]
-    for router in (attachments.router, conversations.router, runs.router, executors.router, projects.router, sessions.router,
-                   settings_api.router, inputs.router, terminals.router, worktrees.router, inbox.router, agenda.router):
+    for router in (attachments.router, conversations.router, runs.router, executors.router, projects.router, scripts.router, sessions.router,
+                   shared_log.router, settings_api.router, inputs.router, terminals.router, worktrees.router, inbox.router, agenda.router):
         app.include_router(router, dependencies=signed_in)
     app.include_router(terminals.ws_router)
     mount_web(app, web_dist)

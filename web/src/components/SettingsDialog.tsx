@@ -146,7 +146,8 @@ function Status({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 
 function Usage({ usage }: { usage?: SubscriptionUsage | null }) {
   if (!usage?.windows.length) return null
-  return <div className="space-y-0.5 text-xs text-muted">{usage.windows.map((window) => <UsageRow key={window.label} window={window} />)}</div>
+  const wide = usage.windows.some((window) => window.label.length > 4)
+  return <div className="space-y-0.5 text-xs text-muted">{usage.windows.map((window) => <UsageRow key={window.label} window={window} wide={wide} />)}</div>
 }
 
 function Problem({ text }: { text: string | null }) {
@@ -197,7 +198,7 @@ function AccountsPane({ executors, onChanged }: { executors: Executor[]; onChang
   }
 
   if (!data) return error ? <Problem text={error} /> : <Loading />
-  const { codex, claude } = data
+  const { codex, claude, agy } = data
   const others = executors.filter((item) => item.kind !== 'subscription')
   return (
     <div>
@@ -241,6 +242,22 @@ function AccountsPane({ executors, onChanged }: { executors: Executor[]; onChang
           <p className="text-xs text-muted">ログイン・ログアウトはサーバーの端末で行います（<code>claude auth login</code> / <code>claude auth logout</code>）。規約により、アプリは Claude.ai の資格情報を扱いません。</p>
         </>}
       </Card>
+
+      {agy && (
+        <Card title="Antigravity（agy）">
+          {!agy.installed ? (
+            <p className="text-muted">Antigravity CLI（agy）がインストールされていません</p>
+          ) : !agy.allowed ? (
+            <p className="text-muted">無効です。.env の OMNI_ALLOW_AGY=true と、「権限」で有効にすると使えます。</p>
+          ) : <>
+            <p><Status ok={agy.signed_in}>{agy.signed_in ? 'ログイン済み' : '未ログイン'}</Status>
+              {agy.plan && <span className="ml-2 text-muted">{agy.plan}</span>}</p>
+            <Usage usage={agy.usage} />
+            {agy.error && <p className="text-danger">{agy.error}</p>}
+            <p className="text-xs text-muted">ログインはサーバーの端末で行います（<code>agy</code>）。規約上の扱いは未確認のため、個人利用・自己責任です。アプリは Google の資格情報を扱いません。</p>
+          </>}
+        </Card>
+      )}
 
       <Card title="API・ローカルLLM">
         {others.length === 0 ? <p className="text-muted">ありません</p> : (

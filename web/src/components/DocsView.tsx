@@ -1,8 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Columns2, Eye, Play, Presentation, FilePlus, FolderPlus, FolderTree, Menu, Pencil, RefreshCw, Save, SquarePen, Trash2 } from 'lucide-react'
-import { api, ApiError, type CompileResult, type NoteIndex, type ProjectList } from '../api'
+import { Columns2, CopyPlus, Download, Eye, FilePlus, FolderPlus, FolderTree, GitBranch, List, Menu, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Terminal, Trash2, Upload, X } from 'lucide-react'
+import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectList, type ProjectSearchResult } from '../api'
 import NoteMarkdown from './NoteMarkdown'
 import { Tree } from './ProjectPanel'
+import { extractOutline, type EditorSelection } from './Editor'
+import { emptyInkSvg, isInkNote, renderInkToPng } from './InkNote'
 import { isMarp, type DeckSpec } from '../deckSpec'
 import { PREVIEW, Resizer, TREE, useWidth, widthVar } from '../resize'
 
@@ -11,12 +13,16 @@ const PdfView = lazy(() => import('./PdfView'))
 const Presenter = lazy(() => import('./Presenter'))
 const MarpPreview = lazy(() => import('./MarpPreview'))
 const ImageView = lazy(() => import('./ImageView'))
+const InkNote = lazy(() => import('./InkNote'))
+const GitPanel = lazy(() => import('./GitPanel'))
+const ScriptsPanel = lazy(() => import('./ScriptsPanel'))
 
 const SAVED = 'omni.docs'
 type View = 'edit' | 'split' | 'preview'
+type SideTab = 'files' | 'outline' | 'git' | 'scripts'
 type Loaded = { path: string; text: string; hash: string | null; truncated: boolean; serial: number }
 type Other = { path: string; kind: 'image' | 'pdf' | 'binary'; tooLarge: boolean }
-type Form = { kind: 'file' | 'folder' | 'rename'; value: string }
+type Form = { kind: 'file' | 'folder' | 'rename' | 'copy'; value: string }
 
 function remembered(): { project?: string; path?: string; showHidden?: boolean } {
   try {
@@ -34,14 +40,32 @@ const folderOf = (path: string) => path.includes('/') ? path.slice(0, path.lastI
 const inside = (path: string, folder: string) => path.startsWith(`${folder}/`)
 const sizeText = (size: number) => size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MiB` : size >= 1024 ? `${(size / 1024).toFixed(1)} KiB` : `${size} B`
 
-export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onError }: {
-  projects: ProjectList | null; canEdit: boolean; canCompile: boolean
+function snippetAround(fullText: string, sel: EditorSelection | null): { range: string; text: string } {
+  if (sel && sel.text.trim()) {
+    return { range: `${sel.fromLine}〜${sel.toLine}行`, text: sel.text.slice(0, 6000) }
+  }
+  const lines = fullText.split('\n')
+  const center = sel ? sel.fromLine - 1 : 0
+  const start = Math.max(0, center - 40)
+  const end = Math.min(lines.length, center + 40)
+  return { range: `${start + 1}〜${end}行`, text: lines.slice(start, end).join('\n').slice(0, 6000) }
+}
+
+export default function DocsView({ projects, initialProject, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onProjectsChanged, onAskAi, onError }: {
+  projects: ProjectList | null
+  initialProject?: { name: string; tick: number } | null
+  canEdit: boolean; canCompile: boolean
   /** showMenu: the button for the conversation list (not needed where apps have their own switcher) */
-  onOpenMenu: () => void; showMenu?: boolean; sidebarHidden?: boolean; sideWidth?: number; onError: (error: unknown) => void
+  onOpenMenu: () => void; showMenu?: boolean; sidebarHidden?: boolean; sideWidth?: number
+  onProjectsChanged?: () => void
+  onAskAi?: (pack: AiContextPack) => void
+  onError: (error: unknown) => void
 }) {
   const [project, setProject] = useState<string | null>(() => remembered().project ?? null)
   const [path, setPath] = useState<string | null>(() => remembered().path ?? null)
+  const [tabs, setTabs] = useState<string[]>(() => (remembered().path ? [remembered().path!] : []))
   const [showHidden, setShowHidden] = useState(() => remembered().showHidden === true)
+  const [sideTab, setSideTab] = useState<SideTab>('files')
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [other, setOther] = useState<Other | null>(null)
   const [loading, setLoading] = useState(false)
@@ -49,19 +73,20 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
   const [conflict, setConflict] = useState(false)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState('')
   const [view, setView] = useState<View>('split')
   const [treeOpen, setTreeOpen] = useState(true)
   const tree = useWidth('tree', TREE, sideWidth)
-  // In split view the preview has the chosen width and the editor takes the rest
   const previewSize = useWidth('preview', PREVIEW, sideWidth + (treeOpen ? tree.width : 0))
   const [version, setVersion] = useState(0)
   const [noteIndex, setNoteIndex] = useState<NoteIndex>({ notes: [], paths: [], backlinks: [], results: [], truncated: false })
   const [query, setQuery] = useState('')
+  const [codeQuery, setCodeQuery] = useState('')
+  const [codeSearch, setCodeSearch] = useState<ProjectSearchResult | null>(null)
   const [indexError, setIndexError] = useState<string | null>(null)
   const [fragment, setFragment] = useState('')
   const [form, setForm] = useState<Form | null>(null)
-  // The folder last clicked in the list, for rename and delete; cleared when a file is opened
   const [folder, setFolder] = useState<string | null>(null)
   const [built, setBuilt] = useState<{ key: string; result: CompileResult } | null>(null)
   const [building, setBuilding] = useState(false)
@@ -69,18 +94,32 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
   const [pdfVersion, setPdfVersion] = useState(0)
   const [logOpen, setLogOpen] = useState(false)
   const [jump, setJump] = useState<{ line: number; tick: number } | null>(null)
+  const [selection, setSelection] = useState<EditorSelection | null>(null)
+  const [rawInk, setRawInk] = useState(false)
   const buildSerial = useRef(0)
   const [presenting, setPresenting] = useState<DeckSpec | null>(null)
+  const uploadInput = useRef<HTMLInputElement>(null)
   const text = useRef('')
   const serial = useRef(0)
   const previewTimer = useRef<number | undefined>(undefined)
 
+  useEffect(() => {
+    if (initialProject && initialProject.name !== project) {
+      setProject(initialProject.name)
+      setPath(null); setTabs([]); setFolder(null); setForm(null); setTreeOpen(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialProject?.tick])
+
   const names = projects?.projects.map((item) => item.name) ?? []
   const known = project !== null && names.includes(project)
+  const currentProject = projects?.projects.find((item) => item.name === project)
   const editable = canEdit && !!loaded && !loaded.truncated && loaded.hash !== null
   const listed = (file: { path: string }) => showHidden || !file.path.split('/').some((part) => part.startsWith('.'))
   const searchResults = noteIndex.results.filter(listed)
   const backlinks = noteIndex.backlinks.filter(listed)
+
+  const outline = useMemo(() => (loaded ? extractOutline(loaded.path, preview) : []), [loaded, preview])
 
   useEffect(() => {
     let active = true
@@ -97,6 +136,15 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
   }, [project, known, path, version, query])
 
   useEffect(() => {
+    if (!project || !known || !codeQuery.trim()) { setCodeSearch(null); return }
+    let active = true
+    const timer = window.setTimeout(() => {
+      api.searchProject(project, codeQuery, 'all', showHidden).then((res) => { if (active) setCodeSearch(res) }).catch(() => {})
+    }, 220)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [project, known, codeQuery, showHidden])
+
+  useEffect(() => {
     if (!fragment || !loaded || loaded.path !== path) return
     const line = loaded.text.split('\n').findIndex((value) => fragment.startsWith('^') ? value.trimEnd().endsWith(fragment)
       : value.replace(/^#{1,6}\s+/, '').replace(/\s+#+\s*$/, '').trim() === fragment)
@@ -104,9 +152,8 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
     setFragment('')
   }, [fragment, loaded, path])
 
-  // A remembered project may have been removed or renamed since the last visit
   useEffect(() => {
-    if (projects && project !== null && !names.includes(project)) { setProject(null); setPath(null) }
+    if (projects && project !== null && !names.includes(project)) { setProject(null); setPath(null); setTabs([]) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects])
 
@@ -125,9 +172,7 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
     window.clearTimeout(previewTimer.current)
     const current = ++serial.current
     setLoaded(null); setOther(null)
-    setLoading(true)
-    setProblem(null)
-    setConflict(false)
+    setLoading(true); setProblem(null); setConflict(false); setSelection(null); setRawInk(false)
     try {
       const data = await api.fileFull(target, file)
       if (current !== serial.current) return
@@ -144,9 +189,7 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
     } catch (error) {
       if (current !== serial.current) return
       if (error instanceof ApiError && error.status === 401) { onError(error); return }
-      setLoaded(null)
-      setOther(null)
-      setDirty(false)
+      setLoaded(null); setOther(null); setDirty(false)
       setProblem(error instanceof Error ? error.message : '読み込めませんでした')
     } finally {
       if (current === serial.current) setLoading(false)
@@ -156,15 +199,12 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
   useEffect(() => {
     if (known && path) void load(project!, path)
     else { serial.current++; setLoaded(null); setOther(null); setProblem(null); setDirty(false); setLoading(false) }
-    // Reloading on `version` would discard edits: the refresh button reloads the tree, and asks before the file.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known, project, path, load])
 
-  /** Builds what is saved on disk: unsaved edits are not part of it. */
   const compile = useCallback(async (target: string, file: string) => {
     const current = ++buildSerial.current
-    setBuilding(true)
-    setBuildError(null)
+    setBuilding(true); setBuildError(null)
     try {
       const result = await api.compile(target, file)
       if (current !== buildSerial.current) return
@@ -179,7 +219,6 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
     }
   }, [onError])
 
-  // Opening a Typst or LaTeX document builds it once, so the preview is never older than the file
   const loadedKey = loaded ? `${loaded.path}:${loaded.serial}` : null
   useEffect(() => {
     buildSerial.current++
@@ -190,15 +229,33 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
 
   const leave = () => !dirty || window.confirm('保存していない変更があります。破棄して移動しますか？')
 
-  function open(next: string, heading = '') {
+  function open(next: string, heading = '', targetLine?: number) {
     setFolder(null)
-    if (next === path) { setFragment(heading); return }
+    setTabs((prev) => (prev.includes(next) ? prev : [...prev.slice(-9), next]))
+    if (next === path) {
+      if (targetLine) setJump({ line: targetLine, tick: Date.now() })
+      else setFragment(heading)
+      return
+    }
     if (!leave()) return
     setFragment(heading)
     setDirty(false)
     setPath(next)
     setForm(null)
+    if (targetLine) window.setTimeout(() => setJump({ line: targetLine, tick: Date.now() }), 120)
     if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
+  }
+
+  function closeTab(target: string) {
+    if (target === path && !leave()) return
+    setTabs((prev) => {
+      const next = prev.filter((item) => item !== target)
+      if (target === path) {
+        setDirty(false)
+        setPath(next[next.length - 1] ?? null)
+      }
+      return next
+    })
   }
 
   function changed(value: string) {
@@ -212,8 +269,7 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
   async function save(overwrite = false) {
     if (!project || !loaded || !editable || saving) return
     const savingSerial = serial.current
-    setSaving(true)
-    setProblem(null)
+    setSaving(true); setProblem(null)
     try {
       let base = loaded.hash
       if (overwrite) {
@@ -224,11 +280,11 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
       const sent = text.current
       const result = await api.saveFile(project, loaded.path, sent, base)
       if (savingSerial !== serial.current) return
-      // Keep typing while the request is in flight: only what was sent is saved
       setLoaded((value) => value && value.path === result.path ? { ...value, hash: result.hash } : value)
       setDirty(text.current !== sent)
       setConflict(false)
       setVersion((value) => value + 1)
+      onProjectsChanged?.()
       if (canCompile && isCompiled(result.path)) void compile(project, result.path)
     } catch (error) {
       if (savingSerial !== serial.current) return
@@ -240,6 +296,48 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
     }
   }
 
+  async function createInkNote() {
+    if (!project || !canEdit || !leave()) return
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
+    const prefix = folder ? `${folder}/` : folderOf(path ?? '')
+    const name = `${prefix}note-${stamp}.ink.svg`
+    try {
+      await api.saveFile(project, name, emptyInkSvg(), null, true)
+      setDirty(false)
+      setPath(name)
+      setTabs((prev) => (prev.includes(name) ? prev : [...prev.slice(-9), name]))
+      setVersion((v) => v + 1)
+      onProjectsChanged?.()
+      if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onError(error)
+      else setProblem(error instanceof Error ? error.message : '手書きノートを作成できませんでした')
+    }
+  }
+
+  async function uploadFiles(fileList: FileList | File[]) {
+    if (!project || !canEdit) return
+    const items = Array.from(fileList)
+    if (!items.length) return
+    setUploading(true); setProblem(null)
+    const destFolder = folder ?? folderOf(path ?? '').replace(/\/$/, '')
+    try {
+      let lastUploaded: string | null = null
+      for (const file of items) {
+        const res = await api.uploadProjectFile(project, file, file.name, destFolder, false)
+        lastUploaded = res.path
+      }
+      setVersion((v) => v + 1)
+      onProjectsChanged?.()
+      if (lastUploaded && !dirty) open(lastUploaded)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onError(error)
+      else setProblem(error instanceof Error ? error.message : 'アップロードに失敗しました')
+    } finally {
+      setUploading(false)
+    }
+  }
+
   async function submitForm() {
     if (!project || !form) return
     const value = form.value.trim().replace(/^\/+|\/+$/g, '')
@@ -248,22 +346,28 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
       if (form.kind === 'folder') await api.makeFolder(project, value)
       else if (form.kind === 'file') {
         if (!leave()) return
-        await api.saveFile(project, value, '', null, true)
+        const initial = isInkNote(value) ? emptyInkSvg() : ''
+        await api.saveFile(project, value, initial, null, true)
         setDirty(false)
         setPath(value)
+        setTabs((prev) => (prev.includes(value) ? prev : [...prev.slice(-9), value]))
+      } else if (form.kind === 'copy' && path) {
+        await api.copyFile(project, path, value)
+        open(value)
       } else if (folder) {
         if (dirty && path && inside(path, folder)) { setProblem('改名の前に保存してください'); return }
         await api.moveFile(project, folder, value)
-        // The open file moves with its folder
         if (path && inside(path, folder)) setPath(value + path.slice(folder.length))
         setFolder(value)
       } else if (path) {
         if (dirty) { setProblem('改名の前に保存してください'); return }
         await api.moveFile(project, path, value)
+        setTabs((prev) => prev.map((t) => (t === path ? value : t)))
         setPath(value)
       }
       setForm(null)
       setVersion((current) => current + 1)
+      onProjectsChanged?.()
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onError(error)
       else setProblem(error instanceof Error ? error.message : '操作に失敗しました')
@@ -286,34 +390,100 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
       } else {
         if (!path || !window.confirm(`${path} を削除しますか？この操作は元に戻せません。`)) return
         await api.deleteFile(project, path)
+        setTabs((prev) => prev.filter((item) => item !== path))
         setDirty(false)
         setPath(null)
       }
       setVersion((current) => current + 1)
+      onProjectsChanged?.()
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onError(error)
       else setProblem(error instanceof Error ? error.message : '削除できませんでした')
     }
   }
 
+  function askAiAboutEditor() {
+    if (!project || !loaded || !onAskAi) return
+    const { range, text: excerpt } = snippetAround(text.current, selection)
+    onAskAi({
+      sourceLabel: `${project}/${loaded.path} (${range})`,
+      project,
+      mode: 'code',
+      summary: `${loaded.path} の ${range}（${excerpt.length}文字のみ抜粋）`,
+      promptPrefix: `対象ファイル: \`${project}/${loaded.path}\`（${range}）\n\n\`\`\`\n${excerpt}\n\`\`\``,
+      presets: [
+        { label: 'この範囲を説明', prompt: 'この範囲の仕組みと注意点を簡潔に説明してください。' },
+        { label: '改善・リファクタ案', prompt: 'この範囲をわかりやすく堅牢に改善する具体的な修正案を出してください。' },
+        { label: 'バグや抜けを確認', prompt: 'エッジケースやバグの可能性を指摘してください。' },
+      ],
+    })
+  }
+
+  async function askAiAboutPdfPage(pageNum: number) {
+    if (!project || !other || !onAskAi) return
+    let extracted = ''
+    try {
+      const res = await api.pdfPageText(project, other.path, pageNum)
+      extracted = res.text.trim()
+    } catch { /* fall back to image */ }
+    const hasText = extracted.length >= 20
+    onAskAi({
+      sourceLabel: `PDF: ${other.path} (${pageNum}頁)`,
+      project,
+      mode: 'chat',
+      summary: hasText ? `${pageNum}頁目の抽出テキスト（${Math.min(extracted.length, 6000)}文字）` : `${pageNum}頁目の画像スナップショット（1頁のみ）`,
+      promptPrefix: hasText
+        ? `PDF \`${project}/${other.path}\` の ${pageNum}ページ目の内容:\n\n${extracted.slice(0, 6000)}`
+        : `PDF \`${project}/${other.path}\` の ${pageNum}ページ目の画像を添付します。`,
+      imageBlob: hasText ? undefined : async () => {
+        const res = await fetch(api.pdfPagePngUrl(project, other.path, pageNum), { credentials: 'same-origin' })
+        if (!res.ok) return null
+        return { blob: await res.blob(), name: `${other.path.split('/').pop()}-p${pageNum}.png` }
+      },
+      presets: [
+        { label: 'このページを要約', prompt: 'このページの要点を箇条書きで簡潔にまとめてください。' },
+        { label: '数式・定義を解説', prompt: 'このページに出てくる数式や定義を噛み砕いて説明してください。' },
+        { label: 'Typst / Markdown 化', prompt: 'このページの内容を整理した Markdown（数式は LaTeX）に書き起こしてください。' },
+      ],
+    })
+  }
+
+  function askAiAboutInk(svg: string, pageIndex: number) {
+    if (!project || !loaded || !onAskAi) return
+    onAskAi({
+      sourceLabel: `手書きノート: ${loaded.path} (${pageIndex + 1}頁)`,
+      project,
+      mode: 'chat',
+      summary: `${loaded.path} の ${pageIndex + 1}頁目の手書き画像`,
+      promptPrefix: `手書きノート \`${project}/${loaded.path}\`（${pageIndex + 1}ページ目）の画像です。`,
+      imageBlob: async () => {
+        const blob = await renderInkToPng(svg)
+        return blob ? { blob, name: `${loaded.path.split('/').pop()}-p${pageIndex + 1}.png` } : null
+      },
+      presets: [
+        { label: 'Typst に清書', prompt: 'この手書きノートを読み取り、そのまま使える綺麗な Typst コードに変換してください。' },
+        { label: 'Markdown に整理', prompt: 'この手書きノートを読み取り、見出し・箇条書き・数式付きの Markdown に整理してください。' },
+        { label: '内容をチェック・質問', prompt: '手書きの数式やメモに誤りや飛躍がないか確認して教えてください。' },
+      ],
+    })
+  }
+
+  const ink = !!loaded && isInkNote(loaded.path) && !rawInk
   const compiled = !!loaded && canCompile && isCompiled(loaded.path)
-  // A result belongs to the document it was built from: never show one file's PDF or errors beside another
   const build = built && loaded && built.key === `${project}:${loaded.path}` ? built.result : null
-  const svg = !!loaded && isSvg(loaded.path)
-  // A blob URL of the SVG being edited; an <img> never runs scripts inside it
+  const svg = !!loaded && isSvg(loaded.path) && !ink
   const svgUrl = useMemo(() => svg && !loaded?.truncated ? URL.createObjectURL(new Blob([preview], { type: 'image/svg+xml' })) : null,
     [svg, loaded?.truncated, preview])
   useEffect(() => () => { if (svgUrl) URL.revokeObjectURL(svgUrl) }, [svgUrl])
-  const hasPreview = !!loaded && (isMarkdown(loaded.path) || compiled || svg)
+  const hasPreview = !!loaded && !ink && (isMarkdown(loaded.path) || compiled || svg)
   const shown: View = hasPreview ? view : 'edit'
   const marp = !!loaded && isMarkdown(loaded.path) && isMarp(preview)
-  // What can be presented: a PDF file, the PDF built from the open document, or saved Marp slides
   const deck: DeckSpec | null = !project ? null
     : other?.kind === 'pdf' && !other.tooLarge ? { project, path: other.path, kind: 'pdf', version }
     : compiled && build?.has_pdf ? { project, path: loaded!.path, kind: 'pdf', version: pdfVersion }
     : marp ? { project, path: loaded!.path, kind: 'marp', version }
     : null
-  const icon = 'rounded-lg p-2 text-muted hover:text-fg disabled:opacity-40'
+  const icon = 'rounded-lg p-1.5 text-muted hover:text-fg disabled:opacity-40'
 
   return <main className="flex min-w-0 flex-1 flex-col">
     <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -323,7 +493,7 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
         className={`rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
       <h1 className="hidden text-sm font-medium sm:block">Docs</h1>
       <select value={known ? project! : ''} aria-label="プロジェクト"
-        onChange={(event) => { if (leave()) { setDirty(false); setProject(event.target.value || null); setPath(null); setFolder(null); setForm(null); setTreeOpen(true) } }}
+        onChange={(event) => { if (leave()) { setDirty(false); setProject(event.target.value || null); setPath(null); setTabs([]); setFolder(null); setForm(null); setTreeOpen(true) } }}
         className="min-w-0 max-w-[8rem] rounded-lg border border-border bg-bg px-2 py-1 text-sm sm:max-w-xs">
         <option value="">プロジェクトを選択</option>
         {names.map((name) => <option key={name} value={name}>{name}</option>)}
@@ -332,6 +502,21 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
         {path}{dirty && <span className="ml-1 text-warn" aria-label="未保存">●</span>}
       </span>
       <span className="flex-1 sm:hidden" />
+      {project && path && <a href={api.downloadUrl(project, path)} download={path.split('/').pop()}
+        className="rounded-lg border border-border p-1.5 text-muted hover:text-fg" title="ダウンロード" aria-label="ファイルをダウンロード">
+        <Download className="size-4" aria-hidden />
+      </a>}
+      {loaded && isInkNote(loaded.path) && (
+        <button onClick={() => setRawInk((v) => !v)} className="rounded-lg border border-border px-2 py-1.5 text-xs text-muted hover:text-fg">
+          {rawInk ? '手書き表示' : 'SVG編集'}
+        </button>
+      )}
+      {loaded && !ink && onAskAi && (
+        <button onClick={askAiAboutEditor} className="flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
+          title="選択範囲（またはカーソル周辺）だけをAIパネルへ渡す">
+          <Sparkles className="size-3.5" aria-hidden /><span className="hidden sm:inline">AIに聞く</span>
+        </button>
+      )}
       {deck?.kind === 'pdf' && <a href={api.pdfUrl(deck.project, deck.path, deck.version)} download={deck.path.split('/').pop()!.replace(/\.(typ|tex)$/i, '.pdf')}
         className="rounded-lg border border-border px-2 py-1.5 text-sm text-muted">PDF保存</a>}
       {deck && <button aria-label="発表" onClick={() => setPresenting(deck)} title={dirty ? '保存済みの内容で発表します' : '発表者ビューを開く'}
@@ -352,6 +537,17 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
       </button>}
     </header>
 
+    {tabs.length > 1 && (
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-surface/60 px-2 py-1 text-xs">
+        {tabs.map((tabPath) => (
+          <div key={tabPath} className={`flex shrink-0 items-center rounded-md border ${tabPath === path ? 'border-accent bg-bg text-fg' : 'border-transparent text-muted hover:bg-raised'}`}>
+            <button onClick={() => open(tabPath)} className="max-w-44 truncate px-2 py-0.5" title={tabPath}>{tabPath.split('/').pop()}</button>
+            <button onClick={() => closeTab(tabPath)} aria-label={`${tabPath} を閉じる`} className="pr-1 text-muted hover:text-fg"><X className="size-3" /></button>
+          </div>
+        ))}
+      </div>
+    )}
+
     {!canEdit && <p className="border-b border-border bg-surface px-3 py-1.5 text-xs text-muted">
       閲覧のみです。編集するには .env の OMNI_ALLOW_FILE_EDIT=true と、設定画面の「ファイルの編集」が必要です。
     </p>}
@@ -368,56 +564,117 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
 
     <div className="flex min-h-0 flex-1">
       {treeOpen && <aside aria-label="ファイル一覧" style={widthVar('tree', tree.width)}
+        onDragOver={(e) => { if (canEdit && known) e.preventDefault() }}
+        onDrop={(e) => { if (canEdit && known && e.dataTransfer.files.length) { e.preventDefault(); void uploadFiles(e.dataTransfer.files) } }}
         className="flex w-full shrink-0 flex-col border-r border-border lg:w-[var(--tree-w)]">
         {known ? <>
-          <div className="flex items-center border-b border-border px-1">
-            {canEdit && <>
-              <button onClick={() => setForm({ kind: 'file', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいファイル" title="新しいファイル"><FilePlus className="size-4" aria-hidden /></button>
-              <button onClick={() => setForm({ kind: 'folder', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいフォルダ" title="新しいフォルダ"><FolderPlus className="size-4" aria-hidden /></button>
-              <button onClick={() => { const target = folder ?? path; if (target) setForm({ kind: 'rename', value: target }) }} disabled={!folder && !path} className={icon}
-                aria-label={folder ? 'フォルダを改名・移動' : '改名・移動'} title={folder ? `フォルダ「${folder}」を改名・移動` : '改名・移動'}><Pencil className="size-4" aria-hidden /></button>
-              <button onClick={() => void remove()} disabled={!folder && !path} className={icon}
-                aria-label={folder ? 'フォルダを削除' : '削除'} title={folder ? `フォルダ「${folder}」を削除` : '削除'}><Trash2 className="size-4" aria-hidden /></button>
-            </>}
-            <span className="flex-1" />
-            <button onClick={() => setVersion((value) => value + 1)} className={icon} aria-label="ファイル一覧を更新" title="ファイル一覧を更新"><RefreshCw className="size-4" aria-hidden /></button>
+          <div className="flex border-b border-border text-[11px]" role="tablist" aria-label="サイドバーの切り替え">
+            {([
+              ['files', 'ファイル', FolderTree],
+              ['outline', '目次', List],
+              ['git', `Git${currentProject?.git?.changes ? `(${currentProject.git.changes})` : ''}`, GitBranch],
+              ['scripts', '実行', Terminal],
+            ] as const).map(([key, label, Icon]) => (
+              <button key={key} role="tab" aria-selected={sideTab === key} onClick={() => setSideTab(key)}
+                className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1 py-2 ${sideTab === key ? 'border-accent text-accent' : 'border-transparent text-muted hover:text-fg'}`}>
+                <Icon className="size-3.5 shrink-0" aria-hidden /><span>{label}</span>
+              </button>
+            ))}
           </div>
-          <div className="space-y-2 border-b border-border p-2">
-            <label className="flex items-center gap-2 text-xs text-muted" title=". で始まるファイル・フォルダを一覧に表示します。秘密情報などのアクセス制限は変わりません。">
-              <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
-              ドットファイルを表示
-            </label>
-            <input type="search" aria-label="ノートを検索" placeholder="ノートの名前・本文・タグを検索" value={query}
-              onChange={(event) => setQuery(event.target.value)} className="w-full rounded border border-border bg-bg px-2 py-1 text-xs" />
-            {indexError && <p role="alert" className="text-xs text-danger">{indexError}</p>}
-            {noteIndex.truncated && <p className="text-xs text-muted">索引の上限に達しました。一部のノートは対象外です。</p>}
-            {query && <ul aria-label="検索結果" className="max-h-60 overflow-auto text-xs">
-              {searchResults.map((item) => <li key={item.path}><button className="w-full rounded p-1 text-left hover:bg-raised" onClick={() => open(item.path)}>
-                <span className="block text-accent">{item.path}</span><span className="block truncate text-muted">{item.snippet}</span>
-              </button></li>)}
-              {!searchResults.length && <li className="text-muted">一致するノートがありません</li>}
-            </ul>}
-            {path && <details open><summary className="cursor-pointer text-xs text-muted">バックリンク（{backlinks.length}）</summary>
-              <ul aria-label="バックリンク" className="max-h-32 overflow-auto text-xs">{backlinks.map((item) => <li key={item.path}>
-                <button className="truncate text-accent" onClick={() => open(item.path)}>{item.path}</button>
-              </li>)}</ul>
-            </details>}
-          </div>
-          {form && <form onSubmit={(event) => { event.preventDefault(); void submitForm() }} className="flex flex-col gap-1.5 border-b border-border p-2">
-            <label className="text-xs text-muted" htmlFor="docs-path">
-              {form.kind === 'file' ? '新しいファイルのパス' : form.kind === 'folder' ? '新しいフォルダのパス' : '新しいパス'}（プロジェクトからの相対パス）
-            </label>
-            <input id="docs-path" autoFocus value={form.value} onChange={(event) => setForm({ ...form, value: event.target.value })}
-              placeholder={form.kind === 'folder' ? 'docs/notes' : 'docs/notes.md'}
-              className="rounded-lg border border-border bg-bg px-2 py-1 text-sm" />
-            <div className="flex justify-end gap-2 text-sm">
-              <button type="button" onClick={() => setForm(null)} className="px-2 py-1 text-muted">やめる</button>
-              <button type="submit" className="rounded-lg bg-accent px-3 py-1 text-accent-fg">{form.kind === 'rename' ? '変更' : '作成'}</button>
+
+          {sideTab === 'outline' ? (
+            <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
+              {!loaded ? <p className="p-2 text-muted">ファイルを開くと見出しや関数一覧を表示します</p>
+                : outline.length === 0 ? <p className="p-2 text-muted">見出し・シンボルはありません</p>
+                : <ul className="space-y-0.5">
+                  {outline.map((item, idx) => (
+                    <li key={idx}>
+                      <button onClick={() => { setJump({ line: item.line, tick: Date.now() }); if (view === 'preview') setView('edit') }}
+                        style={{ paddingLeft: `${(item.level - 1) * 10 + 6}px` }}
+                        className="flex w-full items-center justify-between gap-2 rounded py-1 pr-2 text-left hover:bg-raised">
+                        <span className="truncate">{item.label}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted">:{item.line}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>}
             </div>
-          </form>}
-          <div className="min-h-0 flex-1 overflow-y-auto py-1">
-            <Tree project={project!} path="" depth={0} version={version} selected={folder ?? path} onSelect={open} onFolder={setFolder} showHidden={showHidden} />
-          </div>
+          ) : sideTab === 'git' ? (
+            <Suspense fallback={<p className="p-3 text-xs text-muted">読み込み中…</p>}>
+              <GitPanel project={project!} canEdit={canEdit} version={version} onChanged={() => { setVersion((v) => v + 1); onProjectsChanged?.() }} onSelectFile={(p) => open(p)} />
+            </Suspense>
+          ) : sideTab === 'scripts' ? (
+            <Suspense fallback={<p className="p-3 text-xs text-muted">読み込み中…</p>}>
+              <ScriptsPanel project={project!} onAskAi={onAskAi} />
+            </Suspense>
+          ) : <>
+            <div className="flex flex-wrap items-center border-b border-border px-1 py-0.5">
+              {canEdit && <>
+                <input ref={uploadInput} type="file" multiple hidden onChange={(e) => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} />
+                <button onClick={() => setForm({ kind: 'file', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいファイル" title="新しいファイル"><FilePlus className="size-4" aria-hidden /></button>
+                <button onClick={() => void createInkNote()} className={icon} aria-label="新しい手書きノート" title="新しい手書きノート（.ink.svg）"><PenTool className="size-4" aria-hidden /></button>
+                <button onClick={() => setForm({ kind: 'folder', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいフォルダ" title="新しいフォルダ"><FolderPlus className="size-4" aria-hidden /></button>
+                <button onClick={() => uploadInput.current?.click()} disabled={uploading} className={icon} aria-label="ファイルをアップロード" title="ファイルをアップロード（ドラッグ＆ドロップ可）"><Upload className="size-4" aria-hidden /></button>
+                <button onClick={() => { if (path) setForm({ kind: 'copy', value: path.replace(/(\.[^./]+)?$/, '-copy$1') }) }} disabled={!path || !!folder} className={icon} aria-label="複製" title="ファイルを複製"><CopyPlus className="size-4" aria-hidden /></button>
+                <button onClick={() => { const target = folder ?? path; if (target) setForm({ kind: 'rename', value: target }) }} disabled={!folder && !path} className={icon}
+                  aria-label={folder ? 'フォルダを改名・移動' : '改名・移動'} title={folder ? `フォルダ「${folder}」を改名・移動` : '改名・移動'}><Pencil className="size-4" aria-hidden /></button>
+                <button onClick={() => void remove()} disabled={!folder && !path} className={icon}
+                  aria-label={folder ? 'フォルダを削除' : '削除'} title={folder ? `フォルダ「${folder}」を削除` : '削除'}><Trash2 className="size-4" aria-hidden /></button>
+              </>}
+              <span className="flex-1" />
+              <button onClick={() => setVersion((value) => value + 1)} className={icon} aria-label="ファイル一覧を更新" title="ファイル一覧を更新"><RefreshCw className="size-4" aria-hidden /></button>
+            </div>
+            <div className="space-y-1.5 border-b border-border p-2">
+              <label className="flex items-center gap-2 text-xs text-muted" title=". で始まるファイル・フォルダを一覧に表示します。秘密情報などのアクセス制限は変わりません。">
+                <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
+                ドットファイルを表示
+              </label>
+              <input type="search" aria-label="ノートを検索" placeholder="ノートの名前・本文・タグを検索" value={query}
+                onChange={(event) => setQuery(event.target.value)} className="w-full rounded border border-border bg-bg px-2 py-1 text-xs" />
+              <input type="search" aria-label="プロジェクト全体を検索" placeholder="全ファイル名・コード本文を横断検索（0トークン）" value={codeQuery}
+                onChange={(event) => setCodeQuery(event.target.value)} className="w-full rounded border border-border bg-bg px-2 py-1 text-xs" />
+              {indexError && <p role="alert" className="text-xs text-danger">{indexError}</p>}
+              {noteIndex.truncated && <p className="text-xs text-muted">索引の上限に達しました。一部のノートは対象外です。</p>}
+              {query && <ul aria-label="検索結果" className="max-h-48 overflow-auto text-xs">
+                {searchResults.map((item) => <li key={item.path}><button className="w-full rounded p-1 text-left hover:bg-raised" onClick={() => open(item.path)}>
+                  <span className="block text-accent">{item.path}</span><span className="block truncate text-muted">{item.snippet}</span>
+                </button></li>)}
+                {!searchResults.length && <li className="text-muted">一致するノートがありません</li>}
+              </ul>}
+              {codeSearch && codeQuery.trim() && <div aria-label="プロジェクト検索結果" className="max-h-48 space-y-1 overflow-auto text-xs">
+                {codeSearch.files.map((p) => (
+                  <button key={`f:${p}`} onClick={() => open(p)} className="block w-full truncate rounded p-1 text-left text-accent hover:bg-raised">{p}</button>
+                ))}
+                {codeSearch.matches.map((m, idx) => (
+                  <button key={`m:${idx}`} onClick={() => open(m.path, '', m.line)} className="block w-full rounded p-1 text-left hover:bg-raised">
+                    <span className="block truncate text-accent">{m.path}:{m.line}</span>
+                    <span className="block truncate font-mono text-[11px] text-muted">{m.snippet}</span>
+                  </button>
+                ))}
+                {!codeSearch.files.length && !codeSearch.matches.length && <p className="text-muted">一致するファイル・行がありません</p>}
+              </div>}
+              {path && <details open><summary className="cursor-pointer text-xs text-muted">バックリンク（{backlinks.length}）</summary>
+                <ul aria-label="バックリンク" className="max-h-32 overflow-auto text-xs">{backlinks.map((item) => <li key={item.path}>
+                  <button className="truncate text-accent" onClick={() => open(item.path)}>{item.path}</button>
+                </li>)}</ul>
+              </details>}
+            </div>
+            {form && <form onSubmit={(event) => { event.preventDefault(); void submitForm() }} className="flex flex-col gap-1.5 border-b border-border p-2">
+              <label className="text-xs text-muted" htmlFor="docs-path">
+                {form.kind === 'file' ? '新しいファイルのパス' : form.kind === 'folder' ? '新しいフォルダのパス' : form.kind === 'copy' ? '複製先のパス' : '新しいパス'}（プロジェクトからの相対パス）
+              </label>
+              <input id="docs-path" autoFocus value={form.value} onChange={(event) => setForm({ ...form, value: event.target.value })}
+                placeholder={form.kind === 'folder' ? 'docs/notes' : 'docs/notes.md'}
+                className="rounded-lg border border-border bg-bg px-2 py-1 text-sm" />
+              <div className="flex justify-end gap-2 text-sm">
+                <button type="button" onClick={() => setForm(null)} className="px-2 py-1 text-muted">やめる</button>
+                <button type="submit" className="rounded-lg bg-accent px-3 py-1 text-accent-fg">{form.kind === 'rename' ? '変更' : form.kind === 'copy' ? '複製' : '作成'}</button>
+              </div>
+            </form>}
+            <div className="min-h-0 flex-1 overflow-y-auto py-1">
+              <Tree project={project!} path="" depth={0} version={version} selected={folder ?? path} onSelect={(p) => open(p)} onFolder={setFolder} showHidden={showHidden} />
+            </div>
+          </>}
         </> : <p className="p-4 text-sm text-muted">{projects ? 'プロジェクトを選択してください' : '読み込み中…'}</p>}
       </aside>}
 
@@ -429,14 +686,22 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
         {other && (other.kind === 'image' && !other.tooLarge
           ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><ImageView src={api.imageUrl(project!, other.path, version)} name={other.path} /></Suspense>
           : other.kind === 'pdf' && !other.tooLarge
-          ? <div className="flex-1 overflow-auto bg-surface"><Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><PdfView url={api.pdfUrl(project!, other.path, version)} /></Suspense></div>
+          ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
+              <PdfView url={api.pdfUrl(project!, other.path, version)} project={project!} path={other.path} canEdit={canEdit} onAskAi={(p) => void askAiAboutPdfPage(p)} />
+            </Suspense>
           : <p className="p-4 text-sm text-muted">{other.kind === 'image' ? '画像は32 MiBまで表示できます' : other.kind === 'pdf' ? 'PDFは64 MiBまで表示できます' : 'この形式は表示・編集できません'}</p>)}
-        {loaded && <>
+        {loaded && ink && (
+          <Suspense fallback={<p className="p-4 text-sm text-muted">手書きノートを読み込み中…</p>}>
+            <InkNote docKey={`${project}:${loaded.path}:${loaded.serial}`} text={loaded.text} readOnly={!editable} onChange={changed} onAskAi={askAiAboutInk} />
+          </Suspense>
+        )}
+        {loaded && !ink && <>
           <div className={`min-h-0 min-w-0 flex-1 flex-col ${shown === 'preview' ? 'hidden' : 'flex'}`}>
             {loaded.truncated && <p className="border-b border-border px-3 py-1.5 text-xs text-muted">2 MiBを超えるため先頭だけを表示しています。このファイルは編集できません。</p>}
             <Suspense fallback={<p className="p-4 text-sm text-muted">エディタを読み込み中…</p>}>
               <Editor docKey={`${project}:${loaded.path}:${loaded.serial}`} path={loaded.path} text={loaded.text}
-                readOnly={!editable} jump={jump} notePaths={noteIndex.notes.filter(listed).map((note) => note.path)} onChange={changed} onSave={() => void save()} />
+                readOnly={!editable} jump={jump} notePaths={noteIndex.notes.filter(listed).map((note) => note.path)}
+                onChange={changed} onSave={() => void save()} onSelectionChange={setSelection} />
             </Suspense>
           </div>
           {hasPreview && shown === 'split' && <Resizer label="プレビューの幅" edge="left" width={previewSize.width} limits={PREVIEW}
@@ -444,7 +709,6 @@ export default function DocsView({ projects, canEdit, canCompile, onOpenMenu, sh
           {hasPreview && <div aria-label="プレビュー" tabIndex={0} style={widthVar('preview', previewSize.width)}
             className={`min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-border lg:border-l ${compiled ? 'bg-surface' : svg ? '' : 'p-4'} ${shown === 'edit' ? 'hidden' : shown === 'split' ? 'hidden lg:flex lg:w-[var(--preview-w)] lg:flex-none' : 'flex'}`}>
             {svg ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
-              {/* The editor's text, so edits show before saving; a truncated file is shown as saved */}
               <ImageView src={loaded.truncated ? api.imageUrl(project!, loaded.path, version) : svgUrl ?? ''} name={loaded.path} vector openable={loaded.truncated} />
             </Suspense> : compiled ? <>
               <div className="sticky top-0 z-10 border-b border-border bg-bg text-sm">

@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .. import compile as compiler
-from .. import notes, projects
+from .. import notes, projects, shared_log
 from ..config import Settings
-from ..files import EDIT_LIMIT, FileError, ProjectFiles
+from ..files import EDIT_LIMIT, UPLOAD_LIMIT, FileError, ProjectFiles
 
 router = APIRouter(prefix="/api/projects")
 
@@ -205,3 +206,134 @@ async def note_index(name: str, request: Request, q: str = Query(default="", max
         except FileError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     return await run_in_threadpool(run)
+
+
+class CopyFile(BaseModel):
+    path: str = Field(max_length=4096)
+    to: str = Field(max_length=4096)
+
+
+class GitInitBody(BaseModel):
+    gitignore: bool = True
+    initial_commit: bool = True
+
+
+class GitPathsBody(BaseModel):
+    paths: list[str] | None = Field(default=None, max_length=500)
+
+
+class GitCommitBody(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+
+
+class GitRestoreBody(BaseModel):
+    path: str = Field(max_length=4096)
+
+
+@router.post("/{name:path}/upload", status_code=201)
+async def upload_file(name: str, request: Request, file: UploadFile = File(...),
+                      folder: str = Form(default=""), overwrite: bool = Form(default=False)):
+    if not settings(request).omni_allow_file_edit:
+        raise HTTPException(status_code=403, detail="ファイルの編集は無効です。OMNI_ALLOW_FILE_EDIT=true の設定が必要です")
+    filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not filename or filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="ファイル名が正しくありません")
+    target = f"{folder.strip('/')}/{filename}" if folder.strip("/") else filename
+    data = await file.read(UPLOAD_LIMIT + 1)
+    if len(data) > UPLOAD_LIMIT:
+        raise HTTPException(status_code=413, detail="64 MiBを超えるファイルはアップロードできません")
+    return await browse(request, name, "upload", target, data, overwrite)
+
+
+@router.get("/{name:path}/download")
+async def download_file(name: str, request: Request, path: str = Query(max_length=4096)):
+    data, filename = await browse(request, name, "download", path)
+    encoded = quote(filename)
+    return Response(data, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{encoded}",
+    })
+
+
+@router.post("/{name:path}/copy", status_code=201)
+async def copy_file(name: str, body: CopyFile, request: Request):
+    return await edit(request, name, "copy_file", body.path, body.to)
+
+
+@router.get("/{name:path}/search")
+async def search_project(name: str, request: Request, q: str = Query(default="", max_length=300),
+                         mode: Literal["all", "name", "content"] = "all",
+                         limit: int = Query(default=80, ge=1, le=200), show_hidden: bool = False):
+    def run():
+        try:
+            return ProjectFiles(settings(request), name).search(q, mode=mode, limit=limit, show_hidden=show_hidden)
+        except FileError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    return await run_in_threadpool(run)
+
+
+@router.get("/{name:path}/pdf-page")
+async def pdf_page(name: str, request: Request, path: str = Query(max_length=4096),
+                   page: int = Query(default=1, ge=1, le=10000),
+                   fmt: Literal["text", "png"] = "text", dpi: int = Query(default=144, ge=72, le=220)):
+    def run():
+        try:
+            return ProjectFiles(settings(request), name).pdf_page(path, page, fmt=fmt, dpi=dpi)
+        except FileError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    payload, media_type = await run_in_threadpool(run)
+    if fmt == "png":
+        return Response(payload, media_type=media_type, headers=PDF_HEADERS)
+    return {"path": path, "page": page, "text": payload}
+
+
+@router.post("/{name:path}/git/init")
+async def git_init_project(name: str, body: GitInitBody, request: Request):
+    if not settings(request).omni_allow_file_edit:
+        raise HTTPException(status_code=403, detail="ファイルの編集は無効です。OMNI_ALLOW_FILE_EDIT=true の設定が必要です")
+    def run():
+        try:
+            return ProjectFiles(settings(request), name).git_init(gitignore=body.gitignore, initial_commit=body.initial_commit)
+        except FileError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    result = await run_in_threadpool(run)
+    if result.get("initialized"):
+        await run_in_threadpool(
+            shared_log.append, settings(request).omni_data_dir,
+            kind="git", project=name, source="user", title="Git 管理を開始",
+            summary=f"{name} で Git リポジトリを初期化しました",
+        )
+    return result
+
+
+@router.get("/{name:path}/git/log")
+async def git_log_project(name: str, request: Request, limit: int = Query(default=20, ge=1, le=100)):
+    return await browse(request, name, "git_log", limit)
+
+
+@router.post("/{name:path}/git/stage")
+async def git_stage_project(name: str, body: GitPathsBody, request: Request):
+    return await edit(request, name, "git_stage", body.paths)
+
+
+@router.post("/{name:path}/git/unstage")
+async def git_unstage_project(name: str, body: GitPathsBody, request: Request):
+    return await edit(request, name, "git_unstage", body.paths)
+
+
+@router.post("/{name:path}/git/commit")
+async def git_commit_project(name: str, body: GitCommitBody, request: Request):
+    result = await edit(request, name, "git_commit", body.message)
+    await run_in_threadpool(
+        shared_log.append, settings(request).omni_data_dir,
+        kind="git", project=name, source="user",
+        title=f"Git コミット {result['short']}: {result['subject']}",
+        summary=f"{result['files']}件の変更をコミットしました",
+    )
+    return result
+
+
+@router.post("/{name:path}/git/restore")
+async def git_restore_project(name: str, body: GitRestoreBody, request: Request):
+    return await edit(request, name, "git_restore", body.path)

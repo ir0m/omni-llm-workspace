@@ -1,7 +1,7 @@
 /** The frame every app shares: the switcher on the left of wide screens, the menu at the bottom of phones,
  * and the screen shown for apps that are still to come. */
 import { useState } from 'react'
-import { CalendarDays, Ellipsis, FileText, Inbox, Plus, Settings, Sparkles, Sun, type LucideIcon } from 'lucide-react'
+import { CalendarDays, Command, Ellipsis, FileText, Inbox, PanelRight, Plus, Settings, Sparkles, Sun, type LucideIcon } from 'lucide-react'
 import { useBackClose } from '../backClose'
 
 export type AppId = 'today' | 'ai' | 'docs' | 'calendar' | 'messages'
@@ -33,9 +33,12 @@ type NavProps = {
   onOpen: (app: AppId) => void
   waiting: number
   onOpenSettings: (() => void) | null
+  onOpenCommand?: () => void
+  aiOpen?: boolean
+  onToggleAi?: () => void
 }
 
-export function AppRail({ app, onOpen, waiting, onOpenSettings }: NavProps) {
+export function AppRail({ app, onOpen, waiting, onOpenSettings, onOpenCommand, aiOpen, onToggleAi }: NavProps) {
   return (
     <nav aria-label="アプリ" style={{ width: RAIL_WIDTH }}
       className="hidden shrink-0 flex-col items-center gap-1 border-r border-border bg-surface py-3 md:flex">
@@ -47,6 +50,14 @@ export function AppRail({ app, onOpen, waiting, onOpenSettings }: NavProps) {
         </button>
       ))}
       <div className="flex-1" />
+      {onOpenCommand && <button onClick={onOpenCommand} title="コマンド・検索（⌘K / Ctrl+K）" aria-label="コマンドパレット"
+        className="flex w-14 flex-col items-center gap-0.5 rounded-xl py-2 text-[11px] text-muted hover:text-fg">
+        <Command className="size-5" aria-hidden />⌘K
+      </button>}
+      {onToggleAi && <button onClick={onToggleAi} aria-pressed={aiOpen} title="AI パネルを開閉" aria-label="AI パネル"
+        className={`flex w-14 flex-col items-center gap-0.5 rounded-xl py-2 text-[11px] ${aiOpen ? 'bg-accent/15 font-semibold text-accent' : 'text-muted hover:text-fg'}`}>
+        <PanelRight className="size-5" aria-hidden />AI欄
+      </button>}
       {onOpenSettings && <button onClick={onOpenSettings} title="設定"
         className="flex w-14 flex-col items-center gap-0.5 rounded-xl py-2 text-[11px] text-muted hover:text-fg">
         <Settings className="size-5" aria-hidden />設定
@@ -55,7 +66,7 @@ export function AppRail({ app, onOpen, waiting, onOpenSettings }: NavProps) {
   )
 }
 
-export function BottomNav({ app, onOpen, waiting, onOpenSettings, onCapture }: NavProps & { onCapture: () => void }) {
+export function BottomNav({ app, onOpen, waiting, onOpenSettings, onOpenCommand, onToggleAi, onCapture }: NavProps & { onCapture: () => void }) {
   const [more, setMore] = useState(false)
   useBackClose(more, () => setMore(false))
   const tab = (id: AppId) => {
@@ -80,6 +91,14 @@ export function BottomNav({ app, onOpen, waiting, onOpenSettings, onCapture }: N
               <item.icon className="size-4 text-muted" aria-hidden />{item.label}
             </button>
           ))}
+          {onOpenCommand && <button role="menuitem" onClick={() => { setMore(false); onOpenCommand() }}
+            className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-raised">
+            <Command className="size-4 text-muted" aria-hidden />検索・コマンド
+          </button>}
+          {onToggleAi && <button role="menuitem" onClick={() => { setMore(false); onToggleAi() }}
+            className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-raised">
+            <PanelRight className="size-4 text-muted" aria-hidden />AI パネル
+          </button>}
           {onOpenSettings && <button role="menuitem" onClick={() => { setMore(false); onOpenSettings() }}
             className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-raised">
             <Settings className="size-4 text-muted" aria-hidden />設定

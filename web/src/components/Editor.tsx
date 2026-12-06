@@ -6,7 +6,20 @@ import { EditorView, keymap } from '@codemirror/view'
 import { indentWithTab } from '@codemirror/commands'
 import { StreamLanguage, syntaxHighlighting } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
+import { c, cpp, java, kotlin } from '@codemirror/legacy-modes/mode/clike'
+import { css, sCSS } from '@codemirror/legacy-modes/mode/css'
+import { diff } from '@codemirror/legacy-modes/mode/diff'
+import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
+import { go } from '@codemirror/legacy-modes/mode/go'
+import { javascript, json, typescript } from '@codemirror/legacy-modes/mode/javascript'
+import { python } from '@codemirror/legacy-modes/mode/python'
+import { rust } from '@codemirror/legacy-modes/mode/rust'
+import { shell } from '@codemirror/legacy-modes/mode/shell'
+import { standardSQL } from '@codemirror/legacy-modes/mode/sql'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
+import { toml } from '@codemirror/legacy-modes/mode/toml'
+import { html, xml } from '@codemirror/legacy-modes/mode/xml'
+import { yaml } from '@codemirror/legacy-modes/mode/yaml'
 import { classHighlighter } from '@lezer/highlight'
 
 // Colors come from the app's tokens (index.css), so the editor follows light and dark like the rest of the screen.
@@ -26,32 +39,91 @@ const theme = EditorView.theme({
 })
 
 function language(path: string): Extension[] {
-  const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+  const base = path.split('/').pop()?.toLowerCase() ?? ''
+  if (base === 'dockerfile' || base.startsWith('dockerfile.')) return [StreamLanguage.define(dockerFile)]
+  const extension = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : ''
   if (['md', 'markdown', 'mdx'].includes(extension)) return [markdown()]
   if (['tex', 'sty', 'cls', 'bib'].includes(extension)) return [StreamLanguage.define(stex)]
+  if (['py', 'pyi', 'pyw'].includes(extension)) return [StreamLanguage.define(python)]
+  if (['ts', 'tsx', 'mts', 'cts'].includes(extension)) return [StreamLanguage.define(typescript)]
+  if (['js', 'jsx', 'mjs', 'cjs'].includes(extension)) return [StreamLanguage.define(javascript)]
+  if (['json', 'jsonc', 'jsonl'].includes(extension)) return [StreamLanguage.define(json)]
+  if (['sh', 'bash', 'zsh', 'fish'].includes(extension)) return [StreamLanguage.define(shell)]
+  if (['c', 'h'].includes(extension)) return [StreamLanguage.define(c)]
+  if (['cc', 'cpp', 'cxx', 'hpp', 'hh'].includes(extension)) return [StreamLanguage.define(cpp)]
+  if (extension === 'java') return [StreamLanguage.define(java)]
+  if (['kt', 'kts'].includes(extension)) return [StreamLanguage.define(kotlin)]
+  if (extension === 'rs') return [StreamLanguage.define(rust)]
+  if (extension === 'go') return [StreamLanguage.define(go)]
+  if (['yml', 'yaml'].includes(extension)) return [StreamLanguage.define(yaml)]
+  if (extension === 'toml') return [StreamLanguage.define(toml)]
+  if (extension === 'css') return [StreamLanguage.define(css)]
+  if (['scss', 'sass'].includes(extension)) return [StreamLanguage.define(sCSS)]
+  if (['html', 'htm'].includes(extension)) return [StreamLanguage.define(html)]
+  if (['xml', 'svg'].includes(extension)) return [StreamLanguage.define(xml)]
+  if (extension === 'sql') return [StreamLanguage.define(standardSQL)]
+  if (['diff', 'patch'].includes(extension)) return [StreamLanguage.define(diff)]
   return []
 }
 
 const PROSE = /\.(md|markdown|mdx|tex|typ|txt)$/i
 
+export type OutlineItem = { line: number; label: string; level: number }
+
+/** Zero-token client-side outline extractor for headings and top-level symbols. */
+export function extractOutline(path: string, text: string): OutlineItem[] {
+  const ext = path.includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : ''
+  const lines = text.split('\n')
+  const items: OutlineItem[] = []
+  for (let i = 0; i < lines.length && items.length < 150; i++) {
+    const line = lines[i]
+    if (['md', 'markdown', 'mdx'].includes(ext)) {
+      const m = line.match(/^(#{1,4})\s+(.+?)\s*#*$/)
+      if (m) items.push({ line: i + 1, label: m[2].trim(), level: m[1].length })
+    } else if (ext === 'typ') {
+      const m = line.match(/^(=+)\s+(.+)/)
+      if (m) items.push({ line: i + 1, label: m[2].trim(), level: Math.min(4, m[1].length) })
+    } else if (['tex', 'sty', 'cls'].includes(ext)) {
+      const m = line.match(/^\\(section|subsection|subsubsection|chapter)\*?\{([^}]+)\}/)
+      if (m) items.push({ line: i + 1, label: m[2].trim(), level: m[1] === 'chapter' ? 1 : m[1] === 'section' ? 2 : 3 })
+    } else if (['py', 'pyi'].includes(ext)) {
+      const m = line.match(/^(\s*)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)/)
+      if (m && m[1].length <= 4) items.push({ line: i + 1, label: `${m[2]} ${m[3]}`, level: m[1].length > 0 ? 2 : 1 })
+    } else if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'].includes(ext)) {
+      const m = line.match(/^(?:export\s+(?:default\s+)?)?(?:async\s+)?(function|class|interface|type|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)/)
+      if (m) items.push({ line: i + 1, label: `${m[1]} ${m[2]}`, level: 1 })
+    } else if (ext === 'rs') {
+      const m = line.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|struct|enum|trait|impl)\s+([A-Za-z_][A-Za-z0-9_]*)/)
+      if (m) items.push({ line: i + 1, label: `${m[1]} ${m[2]}`, level: 1 })
+    } else if (ext === 'go') {
+      const m = line.match(/^(func|type)\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)/)
+      if (m) items.push({ line: i + 1, label: `${m[1]} ${m[2]}`, level: 1 })
+    }
+  }
+  return items
+}
+
+export type EditorSelection = { fromLine: number; toLine: number; text: string }
+
 /**
  * A CodeMirror editor for one loaded file. `docKey` identifies the loaded content: the editor is rebuilt when it
  * changes (another file, or the same file read again from the server) and keeps its own text in between.
  */
-export default function Editor({ docKey, path, text, readOnly, jump, notePaths = [], onChange, onSave }: {
+export default function Editor({ docKey, path, text, readOnly, jump, notePaths = [], onChange, onSave, onSelectionChange }: {
   docKey: string; path: string; text: string; readOnly: boolean
   /** Move the cursor to this line; a new `tick` repeats a jump to the same line */
   jump?: { line: number; tick: number } | null
   notePaths?: string[]
   onChange: (text: string) => void; onSave: () => void
+  onSelectionChange?: (selection: EditorSelection) => void
 }) {
   const host = useRef<HTMLDivElement>(null)
   const permission = useRef(new Compartment())
   const editor = useRef<EditorView | null>(null)
   const paths = useRef(notePaths)
   paths.current = notePaths
-  const callbacks = useRef({ onChange, onSave })
-  callbacks.current = { onChange, onSave }
+  const callbacks = useRef({ onChange, onSave, onSelectionChange })
+  callbacks.current = { onChange, onSave, onSelectionChange }
 
   useEffect(() => {
     const view = new EditorView({
@@ -77,7 +149,16 @@ export default function Editor({ docKey, path, text, readOnly, jump, notePaths =
           ...(PROSE.test(path) ? [EditorView.lineWrapping] : []),
           permission.current.of(EditorState.readOnly.of(readOnly)),
           EditorView.contentAttributes.of({ 'aria-label': `${path} の編集` }),
-          EditorView.updateListener.of((update) => { if (update.docChanged) callbacks.current.onChange(update.state.doc.toString()) }),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) callbacks.current.onChange(update.state.doc.toString())
+            if ((update.selectionSet || update.docChanged) && callbacks.current.onSelectionChange) {
+              const range = update.state.selection.main
+              const fromLine = update.state.doc.lineAt(range.from).number
+              const toLine = update.state.doc.lineAt(range.to).number
+              const selectedText = range.empty ? '' : update.state.sliceDoc(range.from, range.to)
+              callbacks.current.onSelectionChange({ fromLine, toLine, text: selectedText })
+            }
+          }),
         ],
       }),
     })

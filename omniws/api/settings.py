@@ -102,15 +102,33 @@ async def claude_account(agent, settings, refresh: bool) -> dict[str, Any]:
     return entry
 
 
+async def agy_account(agent, settings, refresh: bool) -> dict[str, Any]:
+    entry: dict[str, Any] = {"installed": bool(agent and agent.executable), "allowed": settings.omni_allow_agy,
+                             "signed_in": False, "error": None, "plan": None, "usage": None}
+    if not agent or not agent.installed():
+        return entry
+    await agent.list_models(refresh=refresh)
+    if refresh or (agent.usage() is None and agent.signed_in):
+        await agent.refresh_usage(force=refresh)
+    else:
+        await agent.usage_ready()
+    usage = agent.usage()
+    entry.update(signed_in=bool(agent.signed_in or usage),
+                 plan=(usage or {}).get("plan") or getattr(agent, "tier", None),
+                 usage=usage)
+    return entry
+
+
 @router.get("/accounts")
 async def accounts(request: Request, refresh: bool = False):
     state = request.app.state
-    codex, claude = await asyncio.gather(
+    codex, claude, agy = await asyncio.gather(
         codex_account(state.agents.get("codex"), refresh),
-        claude_account(state.agents.get("claude_code"), state.settings, refresh))
+        claude_account(state.agents.get("claude_code"), state.settings, refresh),
+        agy_account(state.agents.get("agy"), state.settings, refresh))
     with state.sessions() as session:
         defaults = app_settings.read(session, app_settings.MODEL_DEFAULTS, {})
-    return {"codex": codex, "claude": claude, "model_defaults": defaults}
+    return {"codex": codex, "claude": claude, "agy": agy, "model_defaults": defaults}
 
 
 def codex_agent(request: Request):

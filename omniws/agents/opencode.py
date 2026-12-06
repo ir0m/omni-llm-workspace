@@ -115,7 +115,8 @@ def normalize(update: dict[str, Any], cwd: Path) -> Update | None:
         return {"sessionUpdate": "plan", "entries": update.get("entries") or []}
     if kind == "usage_update":
         cost = update.get("cost") or {}
-        result: Update = {"sessionUpdate": "usage_update", "contextUsed": update.get("used"), "contextWindow": update.get("size")}
+        used = update.get("used")
+        result: Update = {"sessionUpdate": "usage_update", "contextUsed": used if used else None, "contextWindow": update.get("size")}
         if cost.get("currency", "USD") == "USD" and isinstance(cost.get("amount"), (int, float)):
             result["costUsd"] = cost["amount"]
         return result

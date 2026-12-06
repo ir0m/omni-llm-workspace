@@ -24,11 +24,13 @@ FAKE_AGENT = ROOT / "tests" / "fake_acp_agent.py"
 def serve(folder: Path, port: int, dist: Path) -> None:
     sys.path.insert(0, str(ROOT))
     import uvicorn
+    from omniws.agents.agy import AgyAgent
     from omniws.agents.opencode import OpenCodeAgent
     from omniws.config import Settings
     from omniws.main import create_app
     from omniws.providers.registry import Registry
     from tests.conftest import FakeProvider
+    from tests.test_agy import fake_agy_executable
 
     settings = Settings(
         _env_file=None,
@@ -37,14 +39,21 @@ def serve(folder: Path, port: int, dist: Path) -> None:
         omni_password="pw",
         omni_allow_network=False,
         omni_allow_opencode_free=True,
+        omni_allow_agy=True,
+        omni_allow_file_edit=True,
+        omni_allow_terminal=True,
         omni_outside_write="deny",  # the fake agent also tries to write outside the project
         omni_public_urls=f"http://127.0.0.1:{port}",
     )
     executable = folder / "fake-opencode"
     executable.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(FAKE_AGENT)!r}, run_name='__main__')\n")
     executable.chmod(0o700)
+    agy_exec = fake_agy_executable(folder, folder / "agy.log", folder / "agy-turns.txt")
     registry = Registry(settings, {"fake": FakeProvider("fake")})
-    agents = {"opencode": OpenCodeAgent(settings, registry, executable=str(executable))}
+    agents = {
+        "opencode": OpenCodeAgent(settings, registry, executable=str(executable)),
+        "agy": AgyAgent(settings, executable=agy_exec),
+    }
     app = create_app(settings, web_dist=dist, registry=registry, agents=agents)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
@@ -231,6 +240,101 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.screenshot(path=str(artifacts / "code-mobile.png"))
 
 
+    # Chat with Antigravity (agy): model + effort selection, quota meter, per-message token usage, and Accounts card
+    page.set_viewport_size({"width": 1440, "height": 950})
+    page.get_by_role("button", name="新しいチャット", exact=True).first.click()
+    shown(page, "実行元").select_option("agy")
+    shown(page, "モデル").select_option("gemini-4-neon")
+    shown(page, "思考の深さ").select_option("xhigh")
+    expect(page.get_by_text("Gemini 5時間", exact=True)).to_be_visible()
+    expect(page.get_by_text("10%", exact=True)).to_be_visible()
+    shown(page, "メッセージ").fill("agy のテスト")
+    page.get_by_role("button", name="送信", exact=True).click()
+    expect(page.get_by_text("ok:gemini-4-neon:xhigh")).to_be_visible()
+    expect(page.get_by_text("入力 4,000 · 出力 120 · キャッシュ 1,500 · 推論 201 · 文脈 1% / 1049k")).to_be_visible()
+    expect(page.get_by_text("15%", exact=True)).to_be_visible()
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "agy-desktop.png"))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(350)  # let the sidebar transition settle
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "agy-mobile.png"))
+    page.set_viewport_size({"width": 1440, "height": 950})
+    nav.get_by_role("button", name="設定").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading", name="Antigravity（agy）")).to_be_visible()
+    expect(dialog.get_by_text("Google AI Pro", exact=True)).to_be_visible()
+    page.screenshot(path=str(artifacts / "settings-accounts.png"))
+    dialog.get_by_role("button", name="閉じる").click()
+    # Switch between conversations and confirm the earlier chat is still intact
+    page.get_by_role("button", name="こんにちは", exact=False).first.click()
+    expect(page.get_by_text("こんにちは、世界")).to_be_visible()
+    page.get_by_role("button", name="agy のテスト", exact=False).first.click()
+    expect(page.get_by_text("ok:gemini-4-neon:xhigh")).to_be_visible()
+
+    # Shared log on Today, ⌘K Command Palette, Docs (Code + Outline + PDF + Handwritten Ink Note + Git + Scripts) + AI Drawer
+    nav.get_by_role("button", name="今日", exact=True).click()
+    expect(page.get_by_role("heading", name="サーバー共有ログ・知見")).to_be_visible()
+    page.get_by_role("button", name="知見を追加").click()
+    page.get_by_placeholder("見出し", exact=False).fill("PDFは1ページずつ渡す")
+    page.get_by_role("button", name="記録", exact=True).click()
+    expect(page.get_by_text("PDFは1ページずつ渡す", exact=True)).to_be_visible()
+
+    # ⌘K Command Palette -> jump into Docs for project "app"
+    page.keyboard.press("Control+k")
+    palette = page.get_by_role("dialog", name="コマンドパレット")
+    expect(palette).to_be_visible()
+    page.screenshot(path=str(artifacts / "command-palette.png"))
+    palette.get_by_role("button", name="app", exact=False).first.click()
+
+    # Code editor + Outline + AI Drawer
+    tree = page.get_by_role("complementary", name="ファイル一覧")
+    tree.get_by_role("button", name="main.py", exact=True).click()
+    expect(page.locator(".cm-content")).to_contain_text("def greet")
+    page.get_by_role("tab", name="目次").click()
+    expect(page.get_by_role("button", name="def greet", exact=False)).to_be_visible()
+    page.get_by_role("button", name="AIに聞く", exact=False).click()
+    drawer = page.get_by_role("complementary", name="AI パネル")
+    expect(drawer).to_be_visible()
+    expect(drawer.get_by_text("最小文脈を添付", exact=False)).to_be_visible()
+    page.screenshot(path=str(artifacts / "workspace-os-desktop.png"))
+    drawer.get_by_role("button", name="AI パネルを閉じる").click()
+
+    # PDF viewer with toolbar + annotations + 1-page AI handoff
+    page.get_by_role("tab", name="ファイル").click()
+    tree.get_by_role("button", name="sample.pdf", exact=True).click()
+    expect(page.get_by_role("button", name="1頁をAIへ", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="注釈", exact=True)).to_be_visible()
+    page.screenshot(path=str(artifacts / "pdf-viewer.png"))
+
+    # Handwritten note (.ink.svg)
+    page.get_by_role("button", name="新しい手書きノート").click()
+    canvas = page.get_by_label("手書きキャンバス", exact=True)
+    expect(canvas).to_be_visible()
+    box = canvas.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + 80, box["y"] + 80)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 220, box["y"] + 160)
+    page.mouse.up()
+    page.get_by_role("button", name="保存", exact=True).click()
+    expect(page.get_by_label("未保存", exact=True)).to_have_count(0)
+    page.screenshot(path=str(artifacts / "ink-note.png"))
+
+    # Scripts runner (0-token execution) & Git tab
+    page.get_by_role("tab", name="実行").click()
+    page.get_by_role("button", name="実行", exact=True).last.click()
+    expect(page.get_by_text("SMOKE_SCRIPT_OK")).to_be_visible()
+    page.get_by_role("tab", name="Git", exact=False).click()
+    expect(page.get_by_role("button", name="すべてステージ", exact=True)).to_be_visible()
+
+    # Mobile width check on Docs + AI drawer trigger
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(200)
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "workspace-os-mobile.png"))
+
+
 def check(base: str, artifacts: Path, project: Path) -> None:
     from playwright.sync_api import sync_playwright
 
@@ -269,6 +373,18 @@ def main() -> None:
         project = folder / "projects" / "app"
         project.mkdir(parents=True)
         (project / "README.md").write_text("# app\n")
+        (project / "main.py").write_text("def greet(name: str) -> str:\n    return f'Hello, {name}'\n")
+        (project / "scripts").mkdir()
+        (project / "scripts" / "check.sh").write_text("#!/usr/bin/env bash\necho SMOKE_SCRIPT_OK\n")
+        (project / "sample.pdf").write_bytes(
+            b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+            b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n"
+            b"3 0 obj<</Type/Page/MediaBox[0 0 200 100]/Parent 2 0 R/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>endobj\n"
+            b"4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+            b"5 0 obj<</Length 44>>stream\nBT /F1 12 Tf 20 50 Td (Hello Page One) Tj ET\nendstream\nendobj\n"
+            b"xref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000056 00000 n \n0000000111 00000 n \n0000000229 00000 n \n0000000297 00000 n \n"
+            b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n391\n%%EOF\n"
+        )
         git = ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
         subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
         subprocess.run([*git, "add", "."], check=True)

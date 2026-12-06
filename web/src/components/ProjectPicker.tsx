@@ -125,7 +125,7 @@ function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
   const [url, setUrl] = useState('')
   const [gitInit, setGitInit] = useState(true)
   const [readme, setReadme] = useState(false)
-  const [gitignore, setGitignore] = useState(false)
+  const [gitignore, setGitignore] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
