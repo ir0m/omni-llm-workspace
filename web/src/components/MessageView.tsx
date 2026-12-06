@@ -216,7 +216,7 @@ function Attachments({ files }: { files: AttachmentInfo[] }) {
       {file.kind === 'image'
         ? <a href={attachmentUrl(file.id)} target="_blank" rel="noopener noreferrer" title={file.name}
             className="block overflow-hidden rounded-xl border border-border bg-surface">
-            <img src={attachmentUrl(file.id)} alt={file.name} loading="lazy" className="max-h-48 max-w-[16rem] object-contain" />
+            <img src={attachmentUrl(file.id)} alt={file.name} loading="lazy" className="ui-thumb-zoom max-h-48 max-w-[16rem] object-contain" />
           </a>
         : <a href={attachmentUrl(file.id, true)} download={file.name} title={`${file.name} をダウンロード`}
             className="flex max-w-[16rem] items-center gap-2 rounded-xl border border-border bg-surface px-2.5 py-2 text-sm hover:bg-raised">

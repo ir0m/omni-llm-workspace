@@ -194,7 +194,9 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.locator('button[title="app"]').filter(visible=True).click()
     shown(page, "実行元").select_option("opencode_free")
     shown(page, "モデル").select_option("opencode/alpha-free")
-    shown(page, "承認").select_option("ask")
+    # Approval step slider (ask = index 0)
+    shown(page, "承認").fill("0")
+    expect(shown(page, "承認")).to_have_attribute("aria-valuetext", "確認")
     # Close the first SSE connection. Chromium reconnects to the real fake-agent run.
     page.route("**/api/runs/*/events", lambda route: route.fulfill(
         status=200, content_type="text/event-stream", body="retry: 1600\n\n"), times=1)
@@ -245,7 +247,9 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.get_by_role("button", name="新しいチャット", exact=True).first.click()
     shown(page, "実行元").select_option("agy")
     shown(page, "モデル").select_option("gemini-4-neon")
-    shown(page, "思考の深さ").select_option("xhigh")
+    # Effort step slider (select xhigh / 最高 via tick button)
+    page.get_by_role("button", name="最高", exact=True).click()
+    expect(shown(page, "思考の深さ")).to_have_attribute("aria-valuetext", "最高")
     expect(page.get_by_text("Gemini 5時間", exact=True)).to_be_visible()
     expect(page.get_by_text("10%", exact=True)).to_be_visible()
     shown(page, "メッセージ").fill("agy のテスト")
@@ -272,7 +276,18 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.get_by_role("button", name="agy のテスト", exact=False).first.click()
     expect(page.get_by_text("ok:gemini-4-neon:xhigh")).to_be_visible()
 
-    # Shared log on Today, ⌘K Command Palette, Docs (Code + Outline + PDF + Handwritten Ink Note + Git + Scripts) + AI Drawer
+    # Shared log on Today, Dock hover magnification, ⌘K Command Palette, Docs (Code + Outline + PDF + Handwritten Ink Note + Git + Scripts) + AI Drawer
+    expect(nav.get_by_role("button", name="連絡")).to_have_count(0)
+    dock_docs = page.locator('[data-dock-item="docs"]')
+    dock_box = dock_docs.bounding_box()
+    assert dock_box is not None
+    page.mouse.move(dock_box["x"] + dock_box["width"] / 2, dock_box["y"] + dock_box["height"] / 2)
+    page.wait_for_timeout(150)
+    dock_scale = dock_docs.evaluate("(el) => new DOMMatrix(getComputedStyle(el).transform).a")
+    assert dock_scale > 1.15, f"Expected Dock magnification > 1.15, got {dock_scale}"
+    page.screenshot(path=str(artifacts / "dock-hover.png"))
+    page.mouse.move(400, 400)
+
     nav.get_by_role("button", name="今日", exact=True).click()
     expect(page.get_by_role("heading", name="サーバー共有ログ・知見")).to_be_visible()
     page.get_by_role("button", name="知見を追加").click()
@@ -284,12 +299,14 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.keyboard.press("Control+k")
     palette = page.get_by_role("dialog", name="コマンドパレット")
     expect(palette).to_be_visible()
+    page.wait_for_timeout(260)  # let macOS scale-in animation settle
     page.screenshot(path=str(artifacts / "command-palette.png"))
     palette.get_by_role("button", name="app", exact=False).first.click()
 
-    # Code editor + Outline + AI Drawer
+    # Code editor + Breadcrumb + Outline + AI Drawer
     tree = page.get_by_role("complementary", name="ファイル一覧")
     tree.get_by_role("button", name="main.py", exact=True).click()
+    expect(page.get_by_role("navigation", name="パンくず")).to_contain_text("main.py")
     expect(page.locator(".cm-content")).to_contain_text("def greet")
     page.get_by_role("tab", name="目次").click()
     expect(page.get_by_role("button", name="def greet", exact=False)).to_be_visible()
@@ -297,20 +314,31 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     drawer = page.get_by_role("complementary", name="AI パネル")
     expect(drawer).to_be_visible()
     expect(drawer.get_by_text("最小文脈を添付", exact=False)).to_be_visible()
+    page.wait_for_timeout(260)  # let AI drawer slide-in animation settle
     page.screenshot(path=str(artifacts / "workspace-os-desktop.png"))
     drawer.get_by_role("button", name="AI パネルを閉じる").click()
 
-    # PDF viewer with toolbar + annotations + 1-page AI handoff
+    # PDF viewer with zoom slider + annotations + 1-page AI handoff
     page.get_by_role("tab", name="ファイル").click()
     tree.get_by_role("button", name="sample.pdf", exact=True).click()
     expect(page.get_by_role("button", name="1頁をAIへ", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="注釈", exact=True)).to_be_visible()
+    pdf_zoom = page.get_by_label("PDF拡大率", exact=True)
+    expect(pdf_zoom).to_be_visible()
+    pdf_zoom.fill("1.5")
+    expect(pdf_zoom).to_have_attribute("aria-valuetext", "150%")
+    page.get_by_role("button", name="注釈", exact=True).click()
+    expect(page.get_by_label("注釈の太さ", exact=True)).to_be_visible()
     page.screenshot(path=str(artifacts / "pdf-viewer.png"))
 
-    # Handwritten note (.ink.svg)
+    # Handwritten note (.ink.svg) with pen width & zoom sliders
     page.get_by_role("button", name="新しい手書きノート").click()
     canvas = page.get_by_label("手書きキャンバス", exact=True)
     expect(canvas).to_be_visible()
+    pen_slider = page.get_by_label("線の太さ", exact=True)
+    expect(pen_slider).to_be_visible()
+    pen_slider.fill("6")
+    expect(pen_slider).to_have_attribute("aria-valuetext", "6.0px")
+    expect(page.get_by_label("キャンバスの拡大率", exact=True)).to_be_visible()
     box = canvas.bounding_box()
     assert box is not None
     page.mouse.move(box["x"] + 80, box["y"] + 80)
@@ -328,11 +356,36 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.get_by_role("tab", name="Git", exact=False).click()
     expect(page.get_by_role("button", name="すべてステージ", exact=True)).to_be_visible()
 
-    # Mobile width check on Docs + AI drawer trigger
+    # Mobile width check: swipe guard on InkNote canvas & swipe navigation Today -> AI -> Docs
     page.set_viewport_size({"width": 390, "height": 844})
     page.wait_for_timeout(200)
     no_overflow(page)
     page.screenshot(path=str(artifacts / "workspace-os-mobile.png"))
+
+    # Close file tree on mobile to reveal InkNote canvas and confirm swiping on it does NOT switch apps
+    page.get_by_role("button", name="ファイル一覧", exact=True).click()
+    expect(page.get_by_label("手書きキャンバス", exact=True)).to_be_visible()
+    page.evaluate("""() => {
+      const target = document.querySelector('[aria-label="手書きキャンバス"]');
+      const touch = (x, y) => new Touch({ identifier: 2, target, clientX: x, clientY: y, pageX: x, pageY: y });
+      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch(280, 300)], targetTouches: [touch(280, 300)], changedTouches: [touch(280, 300)] }));
+      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [touch(120, 305)], targetTouches: [touch(120, 305)], changedTouches: [touch(120, 305)] }));
+      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch(80, 305)] }));
+    }""")
+    expect(nav.get_by_role("button", name="文書", exact=True)).to_have_attribute("aria-current", "page")
+
+    # Swipe on Today -> AI
+    nav.get_by_role("button", name="今日", exact=True).click()
+    expect(page.get_by_role("heading", name="今日", exact=True)).to_be_visible()
+    page.evaluate("""() => {
+      const target = document.querySelector('main');
+      const touch = (x, y) => new Touch({ identifier: 1, target, clientX: x, clientY: y, pageX: x, pageY: y });
+      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch(300, 300)], targetTouches: [touch(300, 300)], changedTouches: [touch(300, 300)] }));
+      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [touch(180, 305)], targetTouches: [touch(180, 305)], changedTouches: [touch(180, 305)] }));
+      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch(100, 305)] }));
+    }""")
+    expect(nav.get_by_role("button", name="AI", exact=True)).to_have_attribute("aria-current", "page")
+    no_overflow(page)
 
 
 def check(base: str, artifacts: Path, project: Path) -> None:

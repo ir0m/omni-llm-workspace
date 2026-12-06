@@ -6,6 +6,7 @@ import { applyUpdate } from '../blocks'
 import { useBackClose } from '../backClose'
 import { firstTarget, startTarget, usable } from './ExecutorPicker'
 import { Markdown } from './MessageView'
+import { StepSlider } from './StepSlider'
 
 const EFFORT_LABEL: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大' }
 const KIND_BADGE: Record<Executor['kind'], string> = { local: 'ローカル', api: 'クラウドAPI', subscription: 'サブスク' }
@@ -122,7 +123,7 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
 
   return (
     <aside aria-label="AI パネル"
-      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-bg shadow-xl lg:static lg:z-auto lg:w-96 lg:shrink-0 lg:shadow-none">
+      className="ui-enter-left fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-bg/95 shadow-2xl backdrop-blur-md lg:static lg:z-auto lg:w-96 lg:shrink-0 lg:shadow-none">
       <header className="flex items-center gap-2 border-b border-border px-3 py-2">
         <Sparkles className="size-4 text-accent" aria-hidden />
         <h2 className="flex-1 text-sm font-semibold">AI パネル</h2>
@@ -157,12 +158,17 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
             </select>
           )}
           {model && model.efforts.length > 0 && target && (
-            <select aria-label="AIパネルの思考の深さ" value={target.effort ?? ''}
-              onChange={(event) => setTarget({ ...target, effort: event.target.value || null })}
-              className="rounded-lg border border-border bg-bg px-1.5 py-1">
-              <option value="">既定</option>
-              {model.efforts.map((effort) => <option key={effort} value={effort}>{EFFORT_LABEL[effort] ?? effort}</option>)}
-            </select>
+            <StepSlider
+              ariaLabel="AIパネルの思考の深さ"
+              prefix="深さ"
+              compact
+              options={[
+                { value: '', label: '既定' },
+                ...model.efforts.map((effort) => ({ value: effort, label: EFFORT_LABEL[effort] ?? effort })),
+              ]}
+              value={target.effort ?? ''}
+              onChange={(value) => setTarget({ ...target, effort: value || null })}
+            />
           )}
         </div>
         {executor && (
@@ -187,7 +193,7 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
           <div className="flex flex-wrap gap-1 pt-0.5">
             {context.presets.map((preset) => (
               <button key={preset.label} disabled={busy || !target} onClick={() => void run(preset.prompt)}
-                className="rounded-full border border-border bg-bg px-2.5 py-1 text-[11px] hover:border-accent hover:text-accent disabled:opacity-40">
+                className="ui-pop rounded-full border border-border bg-bg px-2.5 py-1 text-[11px] hover:border-accent hover:text-accent disabled:opacity-40">
                 {preset.label}
               </button>
             ))}

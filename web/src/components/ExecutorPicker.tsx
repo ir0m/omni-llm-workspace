@@ -1,5 +1,6 @@
 import { RefreshCw } from 'lucide-react'
 import type { Executor, Mode, Target } from '../api'
+import { StepSlider } from './StepSlider'
 import { usageLabel } from './UsageMeter'
 
 const KIND_ORDER = ['subscription', 'api', 'local'] as const
@@ -85,20 +86,19 @@ export default function ExecutorPicker({ executors, mode, target, onChange, onRe
         </select>
       )}
       {model && model.efforts.length > 0 && target && (
-        <select
+        <StepSlider
+          ariaLabel="思考の深さ"
+          title="思考の深さ（ドラッグまたはクリックで選択）"
+          prefix="深さ"
+          options={[
+            { value: '', label: '既定' },
+            ...model.efforts.map((effort) => ({ value: effort, label: EFFORT_LABEL[effort] ?? effort })),
+          ]}
           value={target.effort ?? ''}
-          onChange={(event) => onChange({ ...target, effort: event.target.value || null })}
-          className={select}
-          aria-label="思考の深さ"
-          title="思考の深さ（effort）"
-        >
-          <option value="">深さ: 既定</option>
-          {model.efforts.map((effort) => (
-            <option key={effort} value={effort}>深さ: {EFFORT_LABEL[effort] ?? effort}</option>
-          ))}
-        </select>
+          onChange={(value) => onChange({ ...target, effort: value || null })}
+        />
       )}
-      <button onClick={onRefresh} className="shrink-0 rounded-lg p-1.5 text-muted hover:text-fg" title="一覧を更新" aria-label="実行元とモデルの一覧を更新">
+      <button onClick={onRefresh} className="ui-pop shrink-0 rounded-lg p-1.5 text-muted hover:bg-raised hover:text-fg" title="一覧を更新" aria-label="実行元とモデルの一覧を更新">
         <RefreshCw className="size-4" aria-hidden />
       </button>
     </div>

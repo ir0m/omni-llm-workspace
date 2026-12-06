@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
-import { APPS, AppRail, appFromHash, BottomNav, MessagesPreview, RAIL_WIDTH, type AppId } from './AppShell'
+import { APPS, AppRail, appFromHash, BottomNav, RAIL_WIDTH, type AppId } from './AppShell'
 import Agenda from './Agenda'
 import AiDrawer from './AiDrawer'
 import ChatView from './ChatView'
@@ -12,6 +13,7 @@ import SharedLogPanel from './SharedLogPanel'
 import Sidebar from './Sidebar'
 import TodayView from './TodayView'
 import { SIDEBAR, useWidth } from '../resize'
+import { useSwipeNavigation } from '../swipe'
 
 function idFromHash(): string | null {
   const match = window.location.hash.match(/^#\/c\/([\w-]+)$/)
@@ -77,6 +79,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [aiContext, setAiContext] = useState<AiContextPack | null>(null)
   const [docsProject, setDocsProject] = useState<{ name: string; tick: number } | null>(null)
   const [app, setApp] = useState<AppId>(() => appFromHash())
+  const [transitionDir, setTransitionDir] = useState<'left' | 'right' | null>(null)
   const docs = app === 'docs'
   // Once opened, Docs stays mounted behind the other apps so unsaved edits survive switching back and forth
   const [docsOpened, setDocsOpened] = useState(docs)
@@ -213,9 +216,14 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   }, [])
 
   const openApp = useCallback((next: AppId) => {
+    setApp((prev) => {
+      const prevIdx = APPS.findIndex((item) => item.id === prev)
+      const nextIdx = APPS.findIndex((item) => item.id === next)
+      if (prevIdx !== nextIdx) setTransitionDir(nextIdx > prevIdx ? 'left' : 'right')
+      return next
+    })
     // Back in the AI app, the conversation that was open is shown again
     window.location.hash = next === 'ai' && selected ? `#/c/${selected}` : APPS.find((item) => item.id === next)!.hash
-    setApp(next)
     setDrawerOpen(false)
   }, [selected])
 
@@ -237,11 +245,20 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setPaletteOpen((v) => !v)
+      } else if ((event.metaKey || event.ctrlKey) && event.key === '.') {
+        event.preventDefault()
+        setAiOpen((v) => !v)
+      } else if (event.altKey && !event.metaKey && !event.ctrlKey && ['1', '2', '3', '4'].includes(event.key)) {
+        const targetApp = APPS[Number(event.key) - 1]
+        if (targetApp) {
+          event.preventDefault()
+          openApp(targetApp.id)
+        }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [openApp])
 
   const openAiWith = useCallback((pack: AiContextPack) => {
     setAiContext(pack)
@@ -253,11 +270,42 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     openApp('docs')
   }, [openApp])
 
+  const openCodeProject = useCallback((name: string) => {
+    startNew({ temporary: false, mode: 'code', project: name })
+  }, [startNew])
+
+  const appIndex = APPS.findIndex((item) => item.id === app)
+  const prevApp = appIndex > 0 ? APPS[appIndex - 1] : null
+  const nextApp = appIndex >= 0 && appIndex < APPS.length - 1 ? APPS[appIndex + 1] : null
+  const swipe = useSwipeNavigation({
+    enabled: !settingsOpen && !paletteOpen,
+    leftLabel: prevApp?.label ?? null,
+    rightLabel: nextApp?.label ?? null,
+    onSwipeLeft: () => { if (nextApp) openApp(nextApp.id) },
+    onSwipeRight: () => { if (prevApp) openApp(prevApp.id) },
+    onEdgeLeft: app === 'ai' && !drawerOpen ? () => setDrawerOpen(true) : undefined,
+    onEdgeRight: !aiOpen ? () => setAiOpen(true) : undefined,
+  })
+  const viewAnim = transitionDir === 'left' ? 'ui-enter-left' : transitionDir === 'right' ? 'ui-enter-right' : ''
+
   const openSettings = config?.capabilities?.includes('settings') ? () => { setSettingsOpen(true); setDrawerOpen(false) } : null
 
   return (
-    <div className="flex h-full flex-col overflow-hidden md:flex-row">
-      {error && <div role="alert" className="fixed inset-x-3 top-3 z-[70] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-danger bg-bg p-3 text-sm shadow-lg">
+    <div className="flex h-full flex-col overflow-hidden md:flex-row" {...swipe.handlers}>
+      {swipe.hint && (
+        <div
+          aria-hidden
+          style={{ opacity: Math.min(1, 0.35 + swipe.hint.progress * 0.65) }}
+          className={`pointer-events-none fixed top-1/2 z-[75] flex -translate-y-1/2 items-center gap-1 rounded-full border border-border bg-bg/90 px-3 py-1.5 text-xs font-medium text-fg shadow-lg backdrop-blur-md ${
+            swipe.hint.direction === 'right' ? 'left-3' : 'right-3'
+          }`}
+        >
+          {swipe.hint.direction === 'right' && <ChevronLeft className="size-3.5 text-accent" />}
+          <span>{swipe.hint.label}</span>
+          {swipe.hint.direction === 'left' && <ChevronRight className="size-3.5 text-accent" />}
+        </div>
+      )}
+      {error && <div role="alert" className="fixed inset-x-3 top-3 z-[70] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-danger bg-bg/95 p-3 text-sm shadow-lg backdrop-blur-md">
         <span className="flex-1 whitespace-pre-wrap">{error}</span>
         <button onClick={closeError} className="shrink-0 text-muted">閉じる</button>
       </div>}
@@ -292,20 +340,21 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         />}
         {settingsOpen && <SettingsDialog executors={executors} onClose={() => setSettingsOpen(false)} onChanged={settingsChanged}
           onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
-        {app === 'today' && <TodayView inbox={inbox} conversations={conversations} onOpenConversation={select} onCapture={capture} offline={inboxOffline}>
-          <Agenda compact onSignedOut={onSignedOut} />
-          <SharedLogPanel projects={projects} />
-        </TodayView>}
-        {app === 'calendar' && <main className="min-w-0 flex-1 overflow-y-auto"><Agenda onSignedOut={onSignedOut} /></main>}
-        {app === 'messages' && <MessagesPreview />}
-        {docsOpened && <div className={docs ? 'flex min-w-0 flex-1' : 'hidden'}>
+        {app === 'today' && <div key="today" className={`flex min-h-0 min-w-0 flex-1 ${viewAnim}`}>
+          <TodayView inbox={inbox} conversations={conversations} onOpenConversation={select} onCapture={capture} onOpenApp={openApp} offline={inboxOffline}>
+            <Agenda compact onSignedOut={onSignedOut} />
+            <SharedLogPanel projects={projects} />
+          </TodayView>
+        </div>}
+        {app === 'calendar' && <main key="calendar" className={`min-w-0 flex-1 overflow-y-auto ${viewAnim}`}><Agenda onSignedOut={onSignedOut} /></main>}
+        {docsOpened && <div className={docs ? `flex min-w-0 flex-1 ${viewAnim}` : 'hidden'}>
           <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}>
             <DocsView projects={projects} initialProject={docsProject} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile}
               onOpenMenu={openMenu} showMenu={false} sidebarHidden={collapsed} sideWidth={wide() ? RAIL_WIDTH : 0}
-              onProjectsChanged={loadProjects} onAskAi={openAiWith} onError={handle} />
+              onProjectsChanged={loadProjects} onOpenCode={openCodeProject} onAskAi={openAiWith} onError={handle} />
           </Suspense>
         </div>}
-        <div className={app === 'ai' ? 'flex min-w-0 flex-1' : 'hidden'}>
+        <div className={app === 'ai' ? `flex min-w-0 flex-1 ${viewAnim}` : 'hidden'}>
         <ChatView
           key={selected ?? `new-${draft.mode}-${draft.project}-${draft.temporary}`}
           conversationId={selected}
@@ -321,6 +370,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           onSelect={select}
           onChanged={refresh}
           onRunFinished={() => loadExecutors(false)}
+          onOpenDocs={openDocsProject}
           onAskAi={openAiWith}
           onError={handle}
         />

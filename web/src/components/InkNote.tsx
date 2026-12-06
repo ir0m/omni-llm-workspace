@@ -2,7 +2,8 @@
  * Supports stylus pressure (Apple Pencil / Android pen), palm rejection, pen/highlighter/eraser,
  * grid/ruled/blank paper, multi-page notes, and 1-click PNG snapshot export for AI conversion. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Eraser, Hand, Highlighter, Pen, Plus, Redo2, Sparkles, Trash2, Undo2, ZoomIn, ZoomOut } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Eraser, Hand, Highlighter, Pen, Plus, Redo2, Sparkles, Trash2, Undo2 } from 'lucide-react'
+import { RangeSlider } from './StepSlider'
 
 type InkPoint = [number, number, number] // [x, y, pressure 0..1]
 type InkStroke = { id: string; tool: 'pen' | 'highlighter'; color: string; width: number; points: InkPoint[] }
@@ -180,7 +181,7 @@ export default function InkNote({ docKey, text, readOnly, onChange, onAskAi }: {
     commit({ ...doc, pages: nextPages })
   }
 
-  const btn = 'rounded-lg border border-border px-2 py-1 text-xs text-muted hover:text-fg disabled:opacity-40'
+  const btn = 'ui-pop rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -195,20 +196,28 @@ export default function InkNote({ docKey, text, readOnly, onChange, onAskAi }: {
           <Eraser className="size-3.5" />消しゴム
         </button>
 
-        <div className="flex items-center gap-1 px-1">
+        <div className="flex items-center gap-1.5 px-1">
           {COLORS.map((c) => (
             <button key={c} onClick={() => setColor(c)} aria-label={`ペンの色 ${c}`}
-              className={`size-5 rounded-full border ${color === c ? 'ring-2 ring-accent' : 'border-border'}`} style={{ backgroundColor: c }} />
+              className={`ui-pop-lg size-5 rounded-full border ${color === c ? 'ring-2 ring-accent' : 'border-border'}`} style={{ backgroundColor: c }} />
           ))}
         </div>
 
-        <select aria-label="線の太さ" value={width} onChange={(e) => setWidth(Number(e.target.value))} className="rounded border border-border bg-bg px-1.5 py-1 text-xs">
-          <option value={2}>細</option>
-          <option value={3.5}>標準</option>
-          <option value={6}>太</option>
-        </select>
+        <RangeSlider
+          ariaLabel="線の太さ"
+          title="ペンの太さ（クリックで標準に戻す）"
+          min={1.5}
+          max={14}
+          step={0.5}
+          value={width}
+          defaultValue={3.5}
+          dotColor={color}
+          format={(v) => `${v.toFixed(1)}px`}
+          onChange={setWidth}
+          widthClass="w-16 sm:w-20"
+        />
 
-        <select aria-label="用紙" value={doc.paper} onChange={(e) => commit({ ...doc, paper: e.target.value as Paper })} className="rounded border border-border bg-bg px-1.5 py-1 text-xs">
+        <select aria-label="用紙" value={doc.paper} onChange={(e) => commit({ ...doc, paper: e.target.value as Paper })} className="rounded-lg border border-border bg-bg px-1.5 py-1 text-xs">
           <option value="grid">方眼</option>
           <option value="ruled">罫線</option>
           <option value="blank">無地</option>
@@ -226,23 +235,33 @@ export default function InkNote({ docKey, text, readOnly, onChange, onAskAi }: {
 
         <span className="mx-1 h-4 w-px bg-border" />
         <button onClick={() => setPageIdx((i) => Math.max(0, i - 1))} disabled={pageIdx <= 0} className={btn} aria-label="前のページ"><ChevronLeft className="size-3.5" /></button>
-        <span className="text-muted">{pageIdx + 1} / {doc.pages.length}</span>
+        <span className="tabular-nums text-muted">{pageIdx + 1} / {doc.pages.length}</span>
         <button onClick={() => setPageIdx((i) => Math.min(doc.pages.length - 1, i + 1))} disabled={pageIdx >= doc.pages.length - 1} className={btn} aria-label="次のページ"><ChevronRight className="size-3.5" /></button>
         <button onClick={() => { const next = { ...doc, pages: [...doc.pages, []] }; const nextIdx = next.pages.length - 1; setPageIdx(nextIdx); commit(next, nextIdx) }}
           disabled={readOnly} className={btn} aria-label="ページを追加" title="ページを追加"><Plus className="size-3.5" /></button>
 
-        <button onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} className={btn} aria-label="縮小"><ZoomOut className="size-3.5" /></button>
-        <button onClick={() => setZoom((z) => Math.min(2, +(z + 0.25).toFixed(2)))} className={btn} aria-label="拡大"><ZoomIn className="size-3.5" /></button>
+        <RangeSlider
+          ariaLabel="キャンバスの拡大率"
+          title="表示の拡大率（クリックで100%に戻す）"
+          min={0.5}
+          max={2}
+          step={0.1}
+          value={zoom}
+          defaultValue={1}
+          format={(v) => `${Math.round(v * 100)}%`}
+          onChange={setZoom}
+          widthClass="w-16 sm:w-20"
+        />
 
         {onAskAi && (
           <button onClick={() => onAskAi(serializeInk(doc, pageIdx), pageIdx)}
-            className="ml-auto flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs text-accent-fg">
+            className="ui-pop ml-auto flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs text-accent-fg">
             <Sparkles className="size-3.5" />手書きをAIへ
           </button>
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto bg-surface p-3">
+      <div data-swipe-ignore="true" className="min-h-0 flex-1 overflow-auto bg-surface p-3">
         <div className="mx-auto shadow-md" style={{ width: `${Math.round(Math.min(900, PAGE_W) * zoom)}px`, maxWidth: zoom <= 1 ? '100%' : undefined }}>
           <svg
             aria-label="手書きキャンバス"

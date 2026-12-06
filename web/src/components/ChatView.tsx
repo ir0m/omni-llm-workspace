@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp, File as FileIcon, FolderOpen, Menu, Mic, MicOff, Paperclip, RefreshCw, Square, Timer, Wrench, X } from 'lucide-react'
+import { ArrowUp, File as FileIcon, FileText, FolderOpen, Menu, Mic, MicOff, Paperclip, RefreshCw, Square, Timer, Wrench, X } from 'lucide-react'
 import {
   api, attachmentsOf, attachmentUrl, textOf, type AiContextPack, type AppConfig, type AttachmentInfo, type ApprovalMode, type Draft, type Executor, type Mode,
   type McpServer, type PermissionAsk, type ProjectList, type Target,
@@ -11,6 +11,7 @@ import ContextPanel from './ContextPanel'
 import { dictationUnavailable, LANGUAGES, saveLanguage, savedLanguage, useDictation } from '../dictation'
 import { spaceHoldSettings, useSpaceHold } from '../spaceHold'
 import ExecutorPicker, { firstTarget, startTarget, usable } from './ExecutorPicker'
+import { StepSlider } from './StepSlider'
 import MessageView from './MessageView'
 import PlanBar from './PlanBar'
 import ProjectPicker from './ProjectPicker'
@@ -21,7 +22,6 @@ import { attach, sizeLabel } from '../attach'
 
 const LAST_TARGET = 'omni.lastTarget'
 const AGENT_IDS = new Set(['codex', 'claude_code', 'claude_code_api', 'agy', 'opencode_free'])
-const APPROVAL_LABEL: Record<ApprovalMode, string> = { ask: 'すべて確認', auto_edit: '編集は自動', auto: 'すべて自動' }
 const LEVELS: ApprovalMode[] = ['ask', 'auto_edit', 'auto']
 const AGENT_LABEL: Record<string, string> = {
   opencode: 'OpenCode', codex: 'Codex', claude_code: 'Claude Code', claude_code_api: 'Claude Code', agy: 'Antigravity',
@@ -91,6 +91,7 @@ type Props = {
   onSelect: (id: string | null) => void
   onChanged: () => void
   onRunFinished: () => void
+  onOpenDocs?: (project: string) => void
   onAskAi?: (pack: AiContextPack) => void
   onError: (error: unknown) => void
 }
@@ -435,28 +436,40 @@ export default function ChatView(props: Props) {
       )}
       <ExecutorPicker executors={executors} mode={mode} target={target} onChange={chooseTarget} onRefresh={props.onRefreshExecutors} />
       {mode === 'code' && (
-        <select
-          value={approval}
-          onChange={(event) => {
-            const value = event.target.value
-            if (value === '__clear') change({ clear_allow_rules: true })
-            else change({ approval_mode: value as ApprovalMode })
-          }}
-          className="shrink-0 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm"
-          aria-label="承認"
-          title="この会話での承認のしかた（.env の上限まで）"
-        >
-          {LEVELS.map((level, index) => (
-            <option key={level} value={level} disabled={index > maxLevel}>承認: {APPROVAL_LABEL[level]}</option>
-          ))}
-          {rules.length > 0 && <option value="__clear">「常に許可」の記憶を消す（{rules.length}件）</option>}
-        </select>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <StepSlider
+            ariaLabel="承認"
+            title="この会話での承認レベル（.env の上限まで）"
+            prefix="承認"
+            options={[
+              { value: 'ask', label: '確認', disabled: 0 > maxLevel, tone: 'ok' },
+              { value: 'auto_edit', label: '編集自動', disabled: 1 > maxLevel, tone: 'warn' },
+              { value: 'auto', label: '全自動', disabled: 2 > maxLevel, tone: 'danger' },
+            ]}
+            value={approval}
+            onChange={(value) => change({ approval_mode: value as ApprovalMode })}
+          />
+          {rules.length > 0 && (
+            <button onClick={() => change({ clear_allow_rules: true })}
+              title="この会話で記憶した「常に許可」ルールを消す"
+              className="ui-pop shrink-0 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:border-danger hover:text-danger">
+              記憶を消す({rules.length})
+            </button>
+          )}
+        </div>
+      )}
+      {mode === 'code' && project && props.onOpenDocs && (
+        <button onClick={() => props.onOpenDocs?.(project)}
+          title={`${project} を文書（Docs）で開く`}
+          className="ui-pop flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted hover:text-fg">
+          <FileText className="size-3.5" aria-hidden />文書で開く
+        </button>
       )}
       {mode === 'code' && target?.provider.startsWith('claude_code') && (
         <button onClick={() => change({ plan_mode: !planning })} aria-pressed={planning}
           title={planning ? '計画モード: 調べて計画を提示し、承認するまで編集しません。押すと通常に戻します'
             : '計画モードにする: 先に調べて計画を提示し、承認してから編集します（Claude Code）'}
-          className={`shrink-0 rounded-lg border px-2 py-1.5 text-sm ${planning ? 'border-accent bg-accent/10 text-accent' : 'border-border text-muted hover:text-fg'}`}>
+          className={`ui-pop shrink-0 rounded-lg border px-2 py-1.5 text-sm ${planning ? 'border-accent bg-accent/10 text-accent' : 'border-border text-muted hover:text-fg'}`}>
           計画モード{planning ? ': オン' : ''}
         </button>
       )}

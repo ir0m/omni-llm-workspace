@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Columns2, CopyPlus, Download, Eye, FilePlus, FolderPlus, FolderTree, GitBranch, List, Menu, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Terminal, Trash2, Upload, X } from 'lucide-react'
+import { Bot, ChevronRight, Columns2, CopyPlus, Download, Eye, FilePlus, FolderPlus, FolderTree, GitBranch, List, Menu, MoreHorizontal, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Terminal, Trash2, Upload, X } from 'lucide-react'
 import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectList, type ProjectSearchResult } from '../api'
 import NoteMarkdown from './NoteMarkdown'
 import { Tree } from './ProjectPanel'
@@ -51,13 +51,14 @@ function snippetAround(fullText: string, sel: EditorSelection | null): { range: 
   return { range: `${start + 1}〜${end}行`, text: lines.slice(start, end).join('\n').slice(0, 6000) }
 }
 
-export default function DocsView({ projects, initialProject, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onProjectsChanged, onAskAi, onError }: {
+export default function DocsView({ projects, initialProject, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onProjectsChanged, onOpenCode, onAskAi, onError }: {
   projects: ProjectList | null
   initialProject?: { name: string; tick: number } | null
   canEdit: boolean; canCompile: boolean
   /** showMenu: the button for the conversation list (not needed where apps have their own switcher) */
   onOpenMenu: () => void; showMenu?: boolean; sidebarHidden?: boolean; sideWidth?: number
   onProjectsChanged?: () => void
+  onOpenCode?: (project: string) => void
   onAskAi?: (pack: AiContextPack) => void
   onError: (error: unknown) => void
 }) {
@@ -96,6 +97,8 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const [jump, setJump] = useState<{ line: number; tick: number } | null>(null)
   const [selection, setSelection] = useState<EditorSelection | null>(null)
   const [rawInk, setRawInk] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const moreRef = useRef<HTMLDivElement>(null)
   const buildSerial = useRef(0)
   const [presenting, setPresenting] = useState<DeckSpec | null>(null)
   const uploadInput = useRef<HTMLInputElement>(null)
@@ -483,58 +486,125 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
     : compiled && build?.has_pdf ? { project, path: loaded!.path, kind: 'pdf', version: pdfVersion }
     : marp ? { project, path: loaded!.path, kind: 'marp', version }
     : null
-  const icon = 'rounded-lg p-1.5 text-muted hover:text-fg disabled:opacity-40'
+  useEffect(() => {
+    if (!moreOpen) return
+    const onDown = (event: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) setMoreOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMoreOpen(false) }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [moreOpen])
+
+  const icon = 'ui-pop rounded-lg p-1.5 text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
+  const pathParts = path ? path.split('/') : []
+  const hasOverflow = (known && !!onOpenCode) || (!!project && !!path) || deck?.kind === 'pdf' || (!!loaded && isInkNote(loaded.path))
 
   return <main className="flex min-w-0 flex-1 flex-col">
     <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-      {showMenu && <button onClick={onOpenMenu} className={`rounded-lg p-1.5 text-muted hover:text-fg ${sidebarHidden ? '' : 'md:hidden'}`}
+      {showMenu && <button onClick={onOpenMenu} className={`ui-pop rounded-lg p-1.5 text-muted hover:text-fg ${sidebarHidden ? '' : 'md:hidden'}`}
         aria-label="会話一覧" title={sidebarHidden ? 'サイドバーを表示' : undefined}><Menu className="size-5" aria-hidden /></button>}
       <button onClick={() => setTreeOpen((value) => !value)} aria-pressed={treeOpen} aria-label="ファイル一覧" title="ファイル一覧"
-        className={`rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
-      <h1 className="hidden text-sm font-medium sm:block">Docs</h1>
+        className={`ui-pop rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
       <select value={known ? project! : ''} aria-label="プロジェクト"
         onChange={(event) => { if (leave()) { setDirty(false); setProject(event.target.value || null); setPath(null); setTabs([]); setFolder(null); setForm(null); setTreeOpen(true) } }}
-        className="min-w-0 max-w-[8rem] rounded-lg border border-border bg-bg px-2 py-1 text-sm sm:max-w-xs">
+        className="min-w-0 max-w-[9rem] rounded-lg border border-border bg-bg px-2 py-1 text-sm sm:max-w-[13rem]">
         <option value="">プロジェクトを選択</option>
         {names.map((name) => <option key={name} value={name}>{name}</option>)}
       </select>
-      <span className="order-last min-w-0 basis-full truncate text-xs text-muted sm:order-none sm:flex-1 sm:basis-0" title={path ?? undefined}>
-        {path}{dirty && <span className="ml-1 text-warn" aria-label="未保存">●</span>}
-      </span>
-      <span className="flex-1 sm:hidden" />
-      {project && path && <a href={api.downloadUrl(project, path)} download={path.split('/').pop()}
-        className="rounded-lg border border-border p-1.5 text-muted hover:text-fg" title="ダウンロード" aria-label="ファイルをダウンロード">
-        <Download className="size-4" aria-hidden />
-      </a>}
-      {loaded && isInkNote(loaded.path) && (
-        <button onClick={() => setRawInk((v) => !v)} className="rounded-lg border border-border px-2 py-1.5 text-xs text-muted hover:text-fg">
-          {rawInk ? '手書き表示' : 'SVG編集'}
+      {known && onOpenCode && (
+        <button onClick={() => onOpenCode(project!)} title="このプロジェクトでAIのCode会話を開く"
+          className="ui-pop hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg md:inline-flex">
+          <Bot className="size-3.5" aria-hidden />Code
         </button>
       )}
+      <nav aria-label="パンくず" className="order-last flex min-w-0 basis-full items-center gap-1 overflow-x-auto text-xs text-muted sm:order-none sm:flex-1 sm:basis-0">
+        {known && pathParts.length > 0 ? pathParts.map((part, idx) => {
+          const isLast = idx === pathParts.length - 1
+          const prefix = pathParts.slice(0, idx + 1).join('/')
+          return (
+            <span key={prefix} className="flex shrink-0 items-center gap-1">
+              {idx > 0 && <ChevronRight className="size-3 opacity-50" aria-hidden />}
+              {isLast ? (
+                <span className="max-w-52 truncate font-medium text-fg" title={path ?? undefined}>
+                  {part}{dirty && <span className="ml-1 text-warn" aria-label="未保存">●</span>}
+                </span>
+              ) : (
+                <button type="button" onClick={() => { setFolder(prefix); setTreeOpen(true) }}
+                  className="max-w-32 truncate rounded px-1 py-0.5 hover:bg-surface hover:text-fg">
+                  {part}
+                </button>
+              )}
+            </span>
+          )
+        }) : (
+          <span className="truncate text-muted">{known ? 'ファイルを選択' : 'Docs'}</span>
+        )}
+      </nav>
+      <span className="flex-1 sm:hidden" />
       {loaded && !ink && onAskAi && (
-        <button onClick={askAiAboutEditor} className="flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
+        <button onClick={askAiAboutEditor} className="ui-pop flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
           title="選択範囲（またはカーソル周辺）だけをAIパネルへ渡す">
           <Sparkles className="size-3.5" aria-hidden /><span className="hidden sm:inline">AIに聞く</span>
         </button>
       )}
-      {deck?.kind === 'pdf' && <a href={api.pdfUrl(deck.project, deck.path, deck.version)} download={deck.path.split('/').pop()!.replace(/\.(typ|tex)$/i, '.pdf')}
-        className="rounded-lg border border-border px-2 py-1.5 text-sm text-muted">PDF保存</a>}
       {deck && <button aria-label="発表" onClick={() => setPresenting(deck)} title={dirty ? '保存済みの内容で発表します' : '発表者ビューを開く'}
-        className="flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-sm text-muted hover:text-fg">
+        className="ui-pop flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-sm text-muted hover:text-fg">
         <Presentation className="size-4" aria-hidden /><span className="hidden sm:inline">発表</span>
       </button>}
       {hasPreview && <div className="flex rounded-lg border border-border" role="group" aria-label="表示の切り替え">
         {([['edit', '編集', SquarePen], ['split', '分割', Columns2], ['preview', '表示', Eye]] as const).map(([value, label, Icon]) =>
           <button key={value} onClick={() => { setView(value); if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false) }} aria-pressed={view === value} aria-label={label} title={label}
-            className={`p-1.5 ${value === 'split' ? 'hidden lg:block' : ''} ${view === value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
+            className={`ui-pop p-1.5 ${value === 'split' ? 'hidden lg:block' : ''} ${view === value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
             <Icon className="size-4" aria-hidden />
           </button>)}
       </div>}
       {loaded && <button onClick={() => void save()} disabled={!editable || !dirty || saving}
         title={canEdit ? '保存（Ctrl+S / ⌘S）' : '編集は無効です'}
-        className="flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-sm text-accent-fg disabled:opacity-40">
+        className="ui-pop flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-sm text-accent-fg disabled:opacity-40">
         <Save className="size-4" aria-hidden />{saving ? '保存中…' : '保存'}
       </button>}
+      {hasOverflow && (
+        <div ref={moreRef} className="relative">
+          <button type="button" onClick={() => setMoreOpen((v) => !v)} aria-expanded={moreOpen} aria-label="その他のファイル操作" title="その他の操作"
+            className={`ui-pop rounded-lg border border-border p-1.5 ${moreOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
+            <MoreHorizontal className="size-4" aria-hidden />
+          </button>
+          {moreOpen && (
+            <div className="ui-scale-in absolute right-0 top-full z-30 mt-1.5 min-w-48 rounded-xl border border-border bg-bg/95 p-1 text-xs shadow-xl backdrop-blur-md">
+              {known && onOpenCode && (
+                <button type="button" onClick={() => { setMoreOpen(false); onOpenCode(project!) }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
+                  <Bot className="size-3.5 text-accent" aria-hidden />このプロジェクトでCodeを開く
+                </button>
+              )}
+              {project && path && (
+                <a href={api.downloadUrl(project, path)} download={path.split('/').pop()} onClick={() => setMoreOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
+                  <Download className="size-3.5 text-muted" aria-hidden />ファイルをダウンロード
+                </a>
+              )}
+              {deck?.kind === 'pdf' && (
+                <a href={api.pdfUrl(deck.project, deck.path, deck.version)} download={deck.path.split('/').pop()!.replace(/\.(typ|tex)$/i, '.pdf')}
+                  onClick={() => setMoreOpen(false)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
+                  <Download className="size-3.5 text-muted" aria-hidden />PDFを保存
+                </a>
+              )}
+              {loaded && isInkNote(loaded.path) && (
+                <button type="button" onClick={() => { setMoreOpen(false); setRawInk((v) => !v) }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
+                  <SquarePen className="size-3.5 text-muted" aria-hidden />{rawInk ? '手書き表示に戻す' : 'SVGソースを編集'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </header>
 
     {tabs.length > 1 && (
@@ -608,13 +678,14 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
               <ScriptsPanel project={project!} onAskAi={onAskAi} />
             </Suspense>
           ) : <>
-            <div className="flex flex-wrap items-center border-b border-border px-1 py-0.5">
+            <div className="flex flex-wrap items-center gap-0.5 border-b border-border px-1.5 py-1">
               {canEdit && <>
                 <input ref={uploadInput} type="file" multiple hidden onChange={(e) => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} />
                 <button onClick={() => setForm({ kind: 'file', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいファイル" title="新しいファイル"><FilePlus className="size-4" aria-hidden /></button>
                 <button onClick={() => void createInkNote()} className={icon} aria-label="新しい手書きノート" title="新しい手書きノート（.ink.svg）"><PenTool className="size-4" aria-hidden /></button>
                 <button onClick={() => setForm({ kind: 'folder', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいフォルダ" title="新しいフォルダ"><FolderPlus className="size-4" aria-hidden /></button>
                 <button onClick={() => uploadInput.current?.click()} disabled={uploading} className={icon} aria-label="ファイルをアップロード" title="ファイルをアップロード（ドラッグ＆ドロップ可）"><Upload className="size-4" aria-hidden /></button>
+                <span className="mx-1 h-4 w-px bg-border" aria-hidden />
                 <button onClick={() => { if (path) setForm({ kind: 'copy', value: path.replace(/(\.[^./]+)?$/, '-copy$1') }) }} disabled={!path || !!folder} className={icon} aria-label="複製" title="ファイルを複製"><CopyPlus className="size-4" aria-hidden /></button>
                 <button onClick={() => { const target = folder ?? path; if (target) setForm({ kind: 'rename', value: target }) }} disabled={!folder && !path} className={icon}
                   aria-label={folder ? 'フォルダを改名・移動' : '改名・移動'} title={folder ? `フォルダ「${folder}」を改名・移動` : '改名・移動'}><Pencil className="size-4" aria-hidden /></button>

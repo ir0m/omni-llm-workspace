@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarDays, Check, ChevronLeft, ChevronRight, ListTodo, Plus, Trash2, X } from 'lucide-react'
 import { api, ApiError, type AgendaEntry } from '../api'
 import { useBackClose } from '../backClose'
+import { useHorizontalSwipe } from '../swipe'
 
 const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -75,7 +76,7 @@ function EntryEditor({ initial, current, onSave, onDelete, onClose }: {
   const isTask = draft.kind === 'task'
   const label = isTask ? 'ToDo' : '予定'
   return <dialog ref={ref} aria-label={label + 'の入力'} onCancel={(event) => { event.preventDefault(); onClose() }}
-    className="m-auto max-h-[90dvh] w-[min(26rem,94vw)] overflow-auto rounded-2xl border border-border bg-bg p-5 text-fg shadow-xl backdrop:bg-black/40">
+    className="ui-scale-in m-auto max-h-[90dvh] w-[min(26rem,94vw)] overflow-auto rounded-2xl border border-border bg-bg/95 p-5 text-fg shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-xs">
     <form className="grid gap-4" onSubmit={async (event) => {
       event.preventDefault()
       if (saving || !draft.title.trim()) return
@@ -217,24 +218,29 @@ export default function Agenda({ onSignedOut, compact = false }: { onSignedOut: 
     .sort((a, b) => Number(a.done) - Number(b.done) || (a.day || '9999').localeCompare(b.day || '9999'))
   const create = (kind: AgendaEntry['kind']) => setEditing({ id: newId(), revision: 0, starts_at: null, zone: '', kind, title: '', day: tasksOnly ? '' : day, time: '', done: false })
   const monday = shiftDay(day, -((new Date(day + 'T12:00:00').getDay() + 6) % 7))
-  const active = 'bg-accent text-accent-fg'
+  const active = 'bg-accent text-accent-fg shadow-sm'
+  const daySwipe = useHorizontalSwipe({
+    enabled: !compact && !tasksOnly,
+    onPrev: () => pickDay(shiftDay(day, -1)),
+    onNext: () => pickDay(shiftDay(day, 1)),
+  })
   return <section aria-label={compact ? '今日の予定とToDo' : '予定とToDo'} className={compact ? 'mb-6' : 'mx-auto w-full max-w-3xl px-5 py-8 md:px-8 md:py-14'}>
     {!compact && <>
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-semibold">予定</h1>
         <div className="flex gap-1 rounded-xl bg-surface p-1 text-sm">
           {(['day', 'tasks'] as const).map(tab => <button key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}
-            className={`min-h-9 rounded-lg px-3 ${tab === view ? 'bg-bg font-medium shadow-sm' : 'text-muted'}`}>{tab === 'day' ? '日別' : 'すべてのToDo'}</button>)}
+            className={`ui-pop min-h-9 rounded-lg px-3 ${tab === view ? 'bg-bg font-medium shadow-sm' : 'text-muted'}`}>{tab === 'day' ? '日別' : 'すべてのToDo'}</button>)}
         </div>
       </header>
-      {!tasksOnly && <div className="mb-6 rounded-xl border border-border p-3">
+      {!tasksOnly && <div {...daySwipe} className="mb-6 rounded-xl border border-border p-3">
         <div className="mb-3 flex items-center justify-between gap-2">
           <input type="date" aria-label="表示する日付" className="min-w-0 rounded-lg bg-surface px-2 py-1.5 font-medium" value={day}
             onChange={(e) => { if (e.target.value) pickDay(e.target.value) }} />
           <div className="flex items-center gap-1">
-            <button aria-label="前の週" className="rounded p-2 hover:bg-surface" onClick={() => pickDay(shiftDay(day, -7))}><ChevronLeft size={16} /></button>
-            <button className="rounded px-2 py-1.5 text-sm hover:bg-surface" onClick={() => pickDay(null)}>今日</button>
-            <button aria-label="次の週" className="rounded p-2 hover:bg-surface" onClick={() => pickDay(shiftDay(day, 7))}><ChevronRight size={16} /></button>
+            <button aria-label="前の週" className="ui-pop rounded p-2 hover:bg-surface" onClick={() => pickDay(shiftDay(day, -7))}><ChevronLeft size={16} /></button>
+            <button className="ui-pop rounded px-2 py-1.5 text-sm hover:bg-surface" onClick={() => pickDay(null)}>今日</button>
+            <button aria-label="次の週" className="ui-pop rounded p-2 hover:bg-surface" onClick={() => pickDay(shiftDay(day, 7))}><ChevronRight size={16} /></button>
           </div>
         </div>
         <div className="grid grid-cols-7 gap-1">
@@ -242,7 +248,7 @@ export default function Agenda({ onSignedOut, compact = false }: { onSignedOut: 
             const date = shiftDay(monday, index)
             const scheduled = entries.some(item => displayDay(item) === date && !item.done)
             return <button key={date} aria-label={date + (scheduled ? ' 登録あり' : '')} aria-pressed={date === day} onClick={() => pickDay(date)}
-              className={`flex flex-col items-center rounded-lg py-1.5 ${date === day ? active : 'hover:bg-surface'}`}>
+              className={`ui-pop flex flex-col items-center rounded-lg py-1.5 ${date === day ? active : 'hover:bg-surface'}`}>
               <span className="text-xs">{weekday}</span><span className="font-semibold tabular-nums">{Number(date.slice(-2))}</span>
               <span aria-hidden className={`mt-1 size-1 rounded-full ${scheduled ? 'bg-current' : 'bg-transparent'}`} />
             </button>
@@ -258,11 +264,11 @@ export default function Agenda({ onSignedOut, compact = false }: { onSignedOut: 
       {!tasksOnly && <div>
         <div className="mb-1 flex items-center justify-between">
           <h2 className="flex items-center gap-2 font-semibold"><CalendarDays size={17} />{compact ? '今日の予定' : 'この日の予定'}</h2>
-          <button aria-label="予定を追加" className="flex min-h-10 items-center gap-1 px-2 text-sm text-accent" onClick={() => create('event')}><Plus size={16} />予定を追加</button>
+          <button aria-label="予定を追加" className="ui-pop flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm text-accent hover:bg-surface" onClick={() => create('event')}><Plus size={16} />予定を追加</button>
         </div>
         <div className="divide-y divide-border rounded-xl border border-border">
           {!events.length && <p className="p-3 text-sm text-muted">予定はありません</p>}
-          {events.map(item => <button key={item.id} onClick={() => setEditing(item)} className="flex w-full items-baseline gap-4 px-3 py-3 text-left hover:bg-surface">
+          {events.map(item => <button key={item.id} onClick={() => setEditing(item)} className="flex w-full items-baseline gap-4 px-3 py-3 text-left transition-colors hover:bg-surface">
             <span className="w-12 shrink-0 text-sm font-medium tabular-nums text-accent">{displayTime(item)}</span><span className="min-w-0 break-words">{item.title}</span>
           </button>)}
         </div>
@@ -270,7 +276,7 @@ export default function Agenda({ onSignedOut, compact = false }: { onSignedOut: 
       <div>
         <div className="mb-1 flex items-center justify-between">
           <h2 className="flex items-center gap-2 font-semibold"><ListTodo size={17} />{tasksOnly ? 'すべてのToDo' : 'ToDo'}</h2>
-          <button aria-label="ToDoを追加" className="flex min-h-10 items-center gap-1 px-2 text-sm text-accent" onClick={() => create('task')}><Plus size={16} />ToDoを追加</button>
+          <button aria-label="ToDoを追加" className="ui-pop flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm text-accent hover:bg-surface" onClick={() => create('task')}><Plus size={16} />ToDoを追加</button>
         </div>
         <div className="divide-y divide-border rounded-xl border border-border">
           {!tasks.length && <p className="p-3 text-sm text-muted">{tasksOnly ? 'ToDoはありません' : 'この日が期限のToDoはありません'}</p>}

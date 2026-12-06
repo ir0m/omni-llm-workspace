@@ -106,7 +106,7 @@ export default function CommandPalette({ open, onClose, conversations, projects,
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-start justify-center bg-black/40 p-4 pt-[12vh]" onClick={onClose}>
+    <div className="fixed inset-0 z-[80] flex items-start justify-center bg-black/40 p-4 pt-[12vh] backdrop-blur-xs" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="コマンドパレット"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
@@ -115,7 +115,7 @@ export default function CommandPalette({ open, onClose, conversations, projects,
           else if (event.key === 'ArrowUp') { event.preventDefault(); setActive((i) => Math.max(0, i - 1)) }
           else if (event.key === 'Enter' && items[active] && !event.nativeEvent.isComposing) { event.preventDefault(); items[active].run() }
         }}
-        className="flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-2xl">
+        className="ui-scale-in flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border bg-bg/95 shadow-2xl backdrop-blur-md">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
           <Search className="size-4 text-muted" aria-hidden />
           <input
