@@ -297,15 +297,7 @@ export type McpServerInput = {
 
 export type Draft = { temporary: boolean; mode: Mode; project: string | null; approval_mode?: ApprovalMode | null; plan_mode?: boolean; mcp_off?: string[] }
 
-/** An event or task as written. `revision` is the version it was edited from (0 for a new one); `time` and `zone`
- * only for a timed event, in the zone where it was entered. */
-export type AgendaWrite = {
-  kind: 'event' | 'task'; title: string; day: string; time: string; zone: string; done: boolean; revision: number
-}
-/** As saved; `starts_at` (ms) is the start of a timed event, null for all-day events and tasks */
-export type AgendaEntry = AgendaWrite & { id: string; starts_at: number | null }
-
-/** A run across all conversations, for the Today screen */
+/** A run across all conversations, for pending-approval badges and sidebar alerts */
 export type InboxRun = { conversation_id: string; conversation_title: string; project: string | null; mode: Mode; run_id: string }
 export type InboxApproval = InboxRun & {
   request_id: string; kind: string; title: string; command: string | null; paths: string[]; outside_project: boolean
@@ -430,9 +422,6 @@ export const attachmentsOf = (message: { content: Block[] }): AttachmentInfo[] =
   message.content.filter((block): block is { type: 'attachment' } & AttachmentInfo => block.type === 'attachment')
 
 export const api = {
-  agenda: () => request<AgendaEntry[]>('GET', '/api/agenda'),
-  saveAgenda: (id: string, body: AgendaWrite) => request<AgendaEntry>('PUT', `/api/agenda/${id}`, body),
-  deleteAgenda: (id: string, revision: number) => request<{ ok: boolean }>('DELETE', `/api/agenda/${id}?revision=${revision}`),
   compactContext: (id: string, target: Target) => request<ContextSummary>('POST', `/api/conversations/${id}/context`, target),
   compactNativeContext: (id: string, target: Target) => request<{ ok: boolean }>('POST', `/api/conversations/${id}/context/native`, target),
   clearContext: (id: string) => request<{ ok: boolean }>('DELETE', `/api/conversations/${id}/context`),

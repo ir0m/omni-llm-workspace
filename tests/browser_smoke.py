@@ -266,6 +266,30 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     expect(page.get_by_role("button", name="蛍光ペン", exact=True)).to_be_visible()
     page.screenshot(path=str(artifacts / "pdf-viewer.png"))
 
+    # Slide presenter + audience window two-way page navigation
+    tree.get_by_role("button", name="deck.md", exact=True).click()
+    page.get_by_role("button", name="発表", exact=True).click()
+    presenter = page.get_by_role("dialog", name="発表者ビュー")
+    expect(presenter.locator("footer")).to_contain_text("1 / 2")
+    with page.expect_popup() as popup:
+        presenter.get_by_role("button", name="投影用の画面を開く").click()
+    audience = popup.value
+    expect(audience.locator(".marpit h1")).to_have_text("スライド1")
+    # Turn page directly from the audience screen (button) -> syncs back to Presenter
+    audience.get_by_role("button", name="次のスライド", exact=True).click()
+    expect(audience.locator(".marpit h2")).to_have_text("スライド2")
+    expect(presenter.locator("footer")).to_contain_text("2 / 2")
+    expect(presenter.get_by_label("発表者ノート", exact=True)).to_contain_text("発表メモ")
+    audience.mouse.move(100, 680)
+    audience.wait_for_timeout(150)
+    audience.screenshot(path=str(artifacts / "audience.png"))
+    # Turn page back via keyboard in audience screen -> syncs back to Presenter
+    audience.keyboard.press("ArrowLeft")
+    expect(audience.locator(".marpit h1")).to_have_text("スライド1")
+    expect(presenter.locator("footer")).to_contain_text("1 / 2")
+    audience.close()
+    presenter.get_by_role("button", name="発表者ビューを閉じる").click()
+
     # Handwritten note (.ink.svg) without zoom/width sliders
     page.get_by_role("button", name="新しい手書きノート").click()
     canvas = page.get_by_label("手書きキャンバス", exact=True)
@@ -359,6 +383,7 @@ def main() -> None:
         project = folder / "projects" / "app"
         project.mkdir(parents=True)
         (project / "README.md").write_text("# app\n")
+        (project / "deck.md").write_text("---\nmarp: true\n---\n\n# スライド1\n\n---\n\n## スライド2\n\n<!-- 発表メモ -->\n")
         (project / "main.py").write_text("def greet(name: str) -> str:\n    return f'Hello, {name}'\n")
         (project / "scripts").mkdir()
         (project / "scripts" / "check.sh").write_text("#!/usr/bin/env bash\necho SMOKE_SCRIPT_OK\n")

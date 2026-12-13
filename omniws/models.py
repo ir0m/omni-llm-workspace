@@ -141,17 +141,3 @@ class EnrollToken(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[int] = mapped_column(Integer)
     used_at: Mapped[int | None] = mapped_column(Integer, default=None)
-
-
-class AgendaItem(Base):
-    __tablename__ = "agenda_items"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    revision: Mapped[int] = mapped_column(Integer)
-    kind: Mapped[str] = mapped_column(String(8))
-    title: Mapped[str] = mapped_column(String(200))
-    day: Mapped[str] = mapped_column(String(10))
-    time: Mapped[str] = mapped_column(String(5))
-    zone: Mapped[str] = mapped_column(String(100))
-    starts_at: Mapped[int | None] = mapped_column(Integer)
-    done: Mapped[bool] = mapped_column(Boolean)

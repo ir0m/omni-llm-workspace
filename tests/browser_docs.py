@@ -150,6 +150,13 @@ def check(base: str, artifacts: Path) -> None:
         expect(page.get_by_label("発表者ノート", exact=True)).to_contain_text(
             "ここに話す内容"
         )
+        # Page navigation directly from the audience window syncs back to Presenter too
+        audience.get_by_role("button", name="前のスライド", exact=True).click()
+        expect(audience.locator(".marpit h2")).to_have_text("伝えたいこと")
+        expect(dialog.locator("footer")).to_contain_text("2 / 3")
+        audience.keyboard.press("ArrowRight")
+        expect(audience.locator(".marpit h2")).to_have_text("まとめ")
+        expect(dialog.locator("footer")).to_contain_text("3 / 3")
         with page.expect_popup() as popup:
             page.get_by_role("button", name="PDFに保存・印刷").click()
         printing = popup.value

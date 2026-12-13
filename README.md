@@ -190,7 +190,7 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 - **Markdown・Obsidian ノート**: `[[ノート]]` / `![[埋め込み]]`、補完、callout、KaTeX 数式、Mermaid 図、ノート検索、バックリンクに対応（`.obsidian` プラグインや Dataview は対象外）。
 - **画像・SVG**: PNG / JPEG / GIF / WebP / AVIF / BMP / ICO（32 MiB まで）および SVG のライブプレビュー（スクリプト実行はサンドボックスで禁止）。
 - **Typst・LaTeX コンパイル**: `.typ` / `.tex` を保存時に自動コンパイルして横に PDF と行番号つき診断を表示します（Linux Landlock + seccomp 隔離、入力 128 MiB / PDF 64 MiB / メモリ 2 GiB / 120 秒上限）。
-- **スライドと発表**: `marp: true` の Markdown・PDF・生成 PDF から発表者ビュー（現在/次スライド・ノート・タイマー・投影ウィンドウ同期・暗転 `B`・全画面 `F`）を開けます。PDF の発表者ノートは隣接する `資料.notes.md` に `---` 区切りで記述します。
+- **スライドと発表**: `marp: true` の Markdown・PDF・生成 PDF から発表者ビュー（現在/次スライド・ノート・タイマー・投影ウィンドウ双方向同期・暗転 `B`・全画面 `F`）を開けます。投影用の画面側からもキーボード（矢印・Space・PageUp/Down）・ボタン・スワイプでページ遷移できます。発表者ノートは、Marp Markdown では `<!-- ノート -->`、PDF / Typst / LaTeX では隣接する `<ファイル名>.notes.md` に `---` 区切りで記述します。
 
 ### ファイル管理・Git・永続シェル・0トークン自動化
 
@@ -204,7 +204,7 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 
 ### サーバー共有ログと省トークン運用
 
-- **サーバー共有ログ（`data/shared-log.jsonl`）**: 通常会話の AI 実行・スクリプト実行・Git 操作が自動で記録され、「今日」画面から「学び／判断／メモ」を手動追記・検索・省トークン要約コピーできます。全画面 AI パネルの「サーバー共有ログの要約を添える」をオンにすると、直近の知見だけを短い文字数で別セッションへ共有できます。
+- **サーバー共有ログ（`data/shared-log.jsonl`）**: 通常会話の AI 実行・スクリプト実行・Git 操作が自動で記録され、[scripts/omni-helper.py](scripts/omni-helper.py) や `/api/shared-log` から「学び／判断／メモ」の追記・検索・省トークン要約の取得ができます。
 - **エージェント向け 0 トークン CLI ヘルパー（[scripts/omni-helper.py](scripts/omni-helper.py)）**:
   ```sh
   python3 scripts/omni-helper.py pdf-page path/to/doc.pdf 3 3          # 対象ページだけテキスト抽出
@@ -214,11 +214,6 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
   python3 scripts/omni-helper.py log-read --project app --max-chars 1500
   python3 scripts/omni-helper.py log-add --kind lesson --title "..." --summary "..."
   ```
-
-### 今日・予定・ToDo
-
-- 「今日」には判断待ち・作業中の会話・当日の予定・期限が近い/超過した ToDo・サーバー共有ログ・最近の会話がまとまります。
-- 予定と ToDo はサーバーに保存され、PC・スマホ間で同期します（版番号による競合防止・冪等保存・削除時確認つき）。
 
 ---
 
@@ -292,11 +287,11 @@ scripts/check --ui   # 上記に加えて Playwright による PC/スマホ E2E�
 
 ### コードの入口
 
-- `omniws/api/`: HTTP / SSE / WebSocket API（`conversations.py`, `executors.py`, `projects.py`, `scripts.py`, `shared_log.py`, `terminals.py`, `settings.py`, `agenda.py` 等）
+- `omniws/api/`: HTTP / SSE / WebSocket API（`conversations.py`, `executors.py`, `projects.py`, `scripts.py`, `shared_log.py`, `terminals.py`, `settings.py` 等）
 - `omniws/agents/`: CLI エージェント連携（`agy.py`, `claude.py`, `codex.py`, `opencode.py`, `policy.py`）
 - `omniws/providers/`: API・ローカル LLM 連携
 - `omniws/files.py` / `omniws/scripts_runner.py` / `omniws/shared_log.py`: ファイル/Git 操作・0トークン実行・サーバー共有ログ
-- `web/src/components/`: 画面コンポーネント（`Workspace.tsx`, `ChatView.tsx`, `DocsView.tsx`, `AiDrawer.tsx`, `CommandPalette.tsx`, `PdfView.tsx`, `Editor.tsx`, `InkNote.tsx`, `GitPanel.tsx`, `ScriptsPanel.tsx`, `TerminalPanel.tsx`, `SharedLogPanel.tsx` 等）
+- `web/src/components/`: 画面コンポーネント（`Workspace.tsx`, `ChatView.tsx`, `DocsView.tsx`, `AiDrawer.tsx`, `CommandPalette.tsx`, `PdfView.tsx`, `Editor.tsx`, `InkNote.tsx`, `GitPanel.tsx`, `ScriptsPanel.tsx`, `TerminalPanel.tsx` 等）
 
 ## ライセンス
 

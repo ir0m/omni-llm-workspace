@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Printer, ChevronLeft, ChevronRight, Maximize, MonitorUp, Pause, Play, RotateCcw, X } from 'lucide-react'
 import { useBackClose } from '../backClose'
-import { useDeck, type DeckSpec } from '../slides'
+import { notesPath, useDeck, type DeckSpec } from '../slides'
+import { useHorizontalSwipe } from '../swipe'
 import { Markdown } from './MessageView'
 import { audienceHash } from './presentLink'
 
@@ -14,37 +15,73 @@ function clock(seconds: number): string {
   return `${part(Math.floor(seconds / 3600))}:${part(Math.floor(seconds / 60) % 60)}:${part(seconds % 60)}`
 }
 
-/** The second window, for the projector: only the slide, following the presenter's window. */
+/** The second window, for the projector: clean slide view with two-way page navigation synced with the presenter window. */
 export function Audience({ spec }: { spec: DeckSpec }) {
   const { deck, error } = useDeck(spec)
   const [page, setPage] = useState(0)
   const [blank, setBlank] = useState(false)
-  const [connected, setConnected] = useState(false)
+  const channelRef = useRef<BroadcastChannel | null>(null)
+  const stateRef = useRef({ page, blank })
+  stateRef.current = { page, blank }
+
+  const count = deck?.count ?? 0
+  const broadcast = useCallback((nextPage: number, nextBlank: boolean) => {
+    channelRef.current?.postMessage({ type: 'state', deck: deckKey(spec), page: nextPage, blank: nextBlank } satisfies Message)
+  }, [spec])
+
+  const go = useCallback((next: number) => {
+    if (!count) return
+    const clamped = Math.max(0, Math.min(next, count - 1))
+    setPage(clamped)
+    broadcast(clamped, stateRef.current.blank)
+  }, [count, broadcast])
+
+  const toggleBlank = useCallback(() => {
+    const nextBlank = !stateRef.current.blank
+    setBlank(nextBlank)
+    broadcast(stateRef.current.page, nextBlank)
+  }, [broadcast])
+
   useEffect(() => {
     const channel = new BroadcastChannel(CHANNEL)
+    channelRef.current = channel
     channel.onmessage = (event: MessageEvent<Message>) => {
       if (event.data.deck !== deckKey(spec)) return
-      if (event.data.type === 'closed') { setConnected(false); return }
       if (event.data.type !== 'state') return
       setPage(event.data.page)
       setBlank(event.data.blank)
-      setConnected(true)
     }
     channel.postMessage({ type: 'hello', deck: deckKey(spec) } satisfies Message)
-    return () => channel.close()
+    return () => { channel.close(); channelRef.current = null }
   }, [spec])
   useEffect(() => { document.title = `発表: ${spec.path}` }, [spec.path])
-  // Without the presenter's window (it was closed, or this one was opened alone) the keys still turn pages
+
+  // Keyboard navigation works both when connected to Presenter (syncing back) and when opened standalone.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'f' || event.key === 'F') void document.documentElement.requestFullscreen?.().catch(() => {})
-      if (connected || !deck) return
-      if (['ArrowRight', 'PageDown', ' '].includes(event.key)) setPage((value) => Math.min(value + 1, deck.count - 1))
-      if (['ArrowLeft', 'PageUp'].includes(event.key)) setPage((value) => Math.max(value - 1, 0))
+      if (event.target instanceof HTMLElement && event.target.closest('button, a, input, select, textarea') && [' ', 'Enter'].includes(event.key)) return
+      if (event.key === 'f' || event.key === 'F') {
+        void document.documentElement.requestFullscreen?.().catch(() => {})
+        return
+      }
+      if (!count) return
+      if (['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter'].includes(event.key)) go(stateRef.current.page + 1)
+      else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(event.key)) go(stateRef.current.page - 1)
+      else if (event.key === 'Home') go(0)
+      else if (event.key === 'End') go(count - 1)
+      else if (event.key === 'b' || event.key === 'B' || event.key === '.') toggleBlank()
+      else return
+      event.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [connected, deck])
+  }, [count, go, toggleBlank])
+
+  const swipe = useHorizontalSwipe({
+    enabled: count > 1,
+    onPrev: () => go(page - 1),
+    onNext: () => go(page + 1),
+  })
 
   const printing = new URLSearchParams(window.location.hash.split('?')[1]).get('print') === '1'
   if (printing) return <main className="print-deck bg-white">
@@ -53,13 +90,27 @@ export function Audience({ spec }: { spec: DeckSpec }) {
     {error && <p role="alert">{error}</p>}
   </main>
 
-  return <main className="group fixed inset-0 bg-black" onDoubleClick={() => void document.documentElement.requestFullscreen?.().catch(() => {})}>
+  const overlayBtn = 'flex items-center gap-1 rounded-lg bg-black/60 px-2.5 py-1.5 text-sm text-white backdrop-blur-xs hover:bg-black/80 disabled:opacity-35'
+
+  return <main {...swipe} className="group fixed inset-0 bg-black" onDoubleClick={() => void document.documentElement.requestFullscreen?.().catch(() => {})}>
     {error && <p role="alert" className="p-6 text-white">{error}</p>}
     {deck && !blank && deck.slide(Math.min(page, deck.count - 1))}
-    <button onClick={() => void document.documentElement.requestFullscreen?.().catch(() => {})}
-      className="absolute bottom-3 right-3 flex items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 text-sm text-white opacity-0 transition-opacity focus:opacity-100 group-hover:opacity-100">
-      <Maximize className="size-4" aria-hidden />全画面（F）
-    </button>
+    <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+      <div className="flex items-center gap-1.5">
+        <button onClick={() => go(page - 1)} disabled={!count || page <= 0} aria-label="前のスライド" className={overlayBtn}>
+          <ChevronLeft className="size-4" aria-hidden />
+        </button>
+        <span className="rounded-lg bg-black/60 px-2.5 py-1.5 font-mono text-xs tabular-nums text-white" aria-live="polite">
+          {count ? page + 1 : 0} / {count}
+        </span>
+        <button onClick={() => go(page + 1)} disabled={!count || page >= count - 1} aria-label="次のスライド" className={overlayBtn}>
+          <ChevronRight className="size-4" aria-hidden />
+        </button>
+      </div>
+      <button onClick={() => void document.documentElement.requestFullscreen?.().catch(() => {})} className={overlayBtn}>
+        <Maximize className="size-4" aria-hidden />全画面（F）
+      </button>
+    </div>
   </main>
 }
 
@@ -87,8 +138,17 @@ export default function Presenter({ spec, onClose }: { spec: DeckSpec; onClose: 
     const opened = new BroadcastChannel(CHANNEL)
     channel.current = opened
     opened.onmessage = (event: MessageEvent<Message>) => {
-      if (event.data.type === 'hello' && event.data.deck === deckKey(spec)) {
+      if (event.data.deck !== deckKey(spec)) return
+      if (event.data.type === 'hello') {
         opened.postMessage({ type: 'state', deck: deckKey(spec), ...state.current } satisfies Message)
+      } else if (event.data.type === 'state') {
+        if (event.data.page !== state.current.page) {
+          setPage(event.data.page)
+          setRunning(true)
+        }
+        if (event.data.blank !== state.current.blank) {
+          setBlank(event.data.blank)
+        }
       }
     }
     return () => { opened.postMessage({ type: 'closed', deck: deckKey(spec) } satisfies Message); opened.close(); channel.current = null }
@@ -153,7 +213,16 @@ export default function Presenter({ spec, onClose }: { spec: DeckSpec; onClose: 
           {page + 1 < count ? deck.slide(page + 1) : <p className="flex h-full items-center justify-center text-sm text-white/50">最後のスライドです</p>}
         </div>
         <section aria-label="発表者ノート" className="min-h-0 flex-1 overflow-y-auto rounded-lg bg-white/5 p-3 text-base leading-relaxed">
-          {note ? <Markdown text={note} /> : <p className="text-sm text-white/40">このスライドのノートはありません</p>}
+          {note ? <Markdown text={note} /> : (
+            <p className="text-sm text-white/40">
+              このスライドのノートはありません
+              <span className="mt-1 block text-xs">
+                {spec.kind === 'marp'
+                  ? 'Markdown 内に <!-- 話す内容 --> と書くとここに表示されます'
+                  : `同じフォルダに ${notesPath(spec.path).split('/').pop()} を作り、--- 区切りで書くと表示されます`}
+              </span>
+            </p>
+          )}
         </section>
       </div>
     </div>}

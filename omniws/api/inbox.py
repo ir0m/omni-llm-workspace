@@ -1,6 +1,6 @@
 """What is waiting for the user across all conversations: agents asking for approval, and agents at work.
 
-The Today screen reads this; it only looks at runs in memory, so it is cheap to poll.
+The AI sidebar reads this; it only looks at runs in memory, so it is cheap to poll.
 """
 
 from __future__ import annotations

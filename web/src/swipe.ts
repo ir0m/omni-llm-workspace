@@ -105,7 +105,7 @@ export function useSwipeNavigation(options: {
   }
 }
 
-/** Simple horizontal swipe helper for sub-views (PDF pages, Agenda days/weeks). */
+/** Simple horizontal swipe helper for sub-views (such as PDF pages). */
 export function useHorizontalSwipe(options: {
   enabled?: boolean
   onPrev: () => void
