@@ -1,7 +1,7 @@
-/** Global ⌘K / Ctrl+K command & quick-jump palette across apps, projects, conversations, and shared logs. */
+/** Global ⌘K / Ctrl+K quick-jump palette across AI, Docs, Settings, projects, and conversations. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, FileText, Folder, MessageSquare, Search, Settings, Sparkles, Terminal, X } from 'lucide-react'
-import { api, type Conversation, type ProjectList, type SharedLogEntry } from '../api'
+import { Folder, MessageSquare, Search, Settings, Sparkles, Terminal, X } from 'lucide-react'
+import type { Conversation, ProjectList } from '../api'
 import { APPS, type AppId } from './AppShell'
 import { useBackClose } from '../backClose'
 
@@ -28,7 +28,6 @@ export default function CommandPalette({ open, onClose, conversations, projects,
 }) {
   useBackClose(open, onClose)
   const [query, setQuery] = useState('')
-  const [logs, setLogs] = useState<SharedLogEntry[]>([])
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -38,15 +37,6 @@ export default function CommandPalette({ open, onClose, conversations, projects,
     setActive(0)
     window.setTimeout(() => inputRef.current?.focus(), 0)
   }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    let live = true
-    const timer = window.setTimeout(() => {
-      api.sharedLog({ q: query, limit: 6 }).then((res) => { if (live) setLogs(res.entries) }).catch(() => {})
-    }, query ? 180 : 0)
-    return () => { live = false; window.clearTimeout(timer) }
-  }, [open, query])
 
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase()
@@ -62,14 +52,14 @@ export default function CommandPalette({ open, onClose, conversations, projects,
 
     for (const app of APPS) {
       if (match(app.label)) {
-        out.push({ id: `app:${app.id}`, group: 'アプリ', label: app.label, icon: <app.icon className="size-4 text-muted" />, run: () => { onClose(); onOpenApp(app.id) } })
+        out.push({ id: `app:${app.id}`, group: '画面', label: app.label, icon: <app.icon className="size-4 text-muted" />, run: () => { onClose(); onOpenApp(app.id) } })
       }
     }
 
     for (const proj of projects?.projects ?? []) {
       if (match(proj.name)) {
         out.push({
-          id: `proj:${proj.name}`, group: 'プロジェクト（文書・ファイルで開く）', label: proj.name,
+          id: `proj:${proj.name}`, group: 'プロジェクト（文書で開く）', label: proj.name,
           hint: proj.git ? `${proj.git.branch ?? ''}${proj.git.changes ? ` · 変更${proj.git.changes}` : ''}` : 'gitなし',
           icon: <Folder className="size-4 text-muted" />,
           run: () => { onClose(); onOpenProject(proj.name) },
@@ -88,25 +78,15 @@ export default function CommandPalette({ open, onClose, conversations, projects,
       }
     }
 
-    for (const entry of logs) {
-      out.push({
-        id: `log:${entry.id}`, group: 'サーバー共有ログ', label: entry.title,
-        hint: [entry.kind, entry.project, entry.summary].filter(Boolean).join(' · ').slice(0, 90),
-        icon: entry.kind === 'note' || entry.kind === 'lesson' || entry.kind === 'decision'
-          ? <BookOpen className="size-4 text-muted" /> : <FileText className="size-4 text-muted" />,
-        run: () => { onClose(); onOpenApp('today') },
-      })
-    }
-
     return out.slice(0, 30)
-  }, [query, conversations, projects, logs, onClose, onOpenApp, onOpenConversation, onOpenProject, onOpenSettings, onToggleAi, onNewChat])
+  }, [query, conversations, projects, onClose, onOpenApp, onOpenConversation, onOpenProject, onOpenSettings, onToggleAi, onNewChat])
 
   useEffect(() => { setActive(0) }, [query, items.length])
 
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-start justify-center bg-black/40 p-4 pt-[12vh] backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[80] flex items-start justify-center bg-black/40 p-4 pt-[12vh]" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="コマンドパレット"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
@@ -115,7 +95,7 @@ export default function CommandPalette({ open, onClose, conversations, projects,
           else if (event.key === 'ArrowUp') { event.preventDefault(); setActive((i) => Math.max(0, i - 1)) }
           else if (event.key === 'Enter' && items[active] && !event.nativeEvent.isComposing) { event.preventDefault(); items[active].run() }
         }}
-        className="ui-scale-in flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border bg-bg/95 shadow-2xl backdrop-blur-md">
+        className="flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-2xl">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
           <Search className="size-4 text-muted" aria-hidden />
           <input
@@ -123,7 +103,7 @@ export default function CommandPalette({ open, onClose, conversations, projects,
             aria-label="コマンド・ファイル・会話を検索"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="アプリ・プロジェクト・会話・共有ログを検索…"
+            placeholder="プロジェクト・会話・画面を検索…"
             className="min-w-0 flex-1 bg-transparent text-sm outline-none"
           />
           <kbd className="hidden rounded border border-border px-1.5 py-0.5 text-[10px] text-muted sm:inline">Esc</kbd>

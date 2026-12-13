@@ -8,7 +8,7 @@ export type ToolCall = {
   title: string
   kind: string
   status: string
-  locations?: { path: string }[]
+  locations?: { path: string; line?: number }[]
   command?: string
   path?: string
   diff?: string

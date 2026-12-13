@@ -11,7 +11,7 @@ import ContextPanel from './ContextPanel'
 import { dictationUnavailable, LANGUAGES, saveLanguage, savedLanguage, useDictation } from '../dictation'
 import { spaceHoldSettings, useSpaceHold } from '../spaceHold'
 import ExecutorPicker, { firstTarget, startTarget, usable } from './ExecutorPicker'
-import { StepSlider } from './StepSlider'
+import type { DocsTarget } from '../fileLinks'
 import MessageView from './MessageView'
 import PlanBar from './PlanBar'
 import ProjectPicker from './ProjectPicker'
@@ -22,6 +22,7 @@ import { attach, sizeLabel } from '../attach'
 
 const LAST_TARGET = 'omni.lastTarget'
 const AGENT_IDS = new Set(['codex', 'claude_code', 'claude_code_api', 'agy', 'opencode_free'])
+const APPROVAL_LABEL: Record<ApprovalMode, string> = { ask: '承認: 確認', auto_edit: '承認: 編集自動', auto: '承認: 全自動' }
 const LEVELS: ApprovalMode[] = ['ask', 'auto_edit', 'auto']
 const AGENT_LABEL: Record<string, string> = {
   opencode: 'OpenCode', codex: 'Codex', claude_code: 'Claude Code', claude_code_api: 'Claude Code', agy: 'Antigravity',
@@ -92,6 +93,7 @@ type Props = {
   onChanged: () => void
   onRunFinished: () => void
   onOpenDocs?: (project: string) => void
+  onOpenFile?: (target: DocsTarget) => void
   onAskAi?: (pack: AiContextPack) => void
   onError: (error: unknown) => void
 }
@@ -437,22 +439,21 @@ export default function ChatView(props: Props) {
       <ExecutorPicker executors={executors} mode={mode} target={target} onChange={chooseTarget} onRefresh={props.onRefreshExecutors} />
       {mode === 'code' && (
         <div className="flex shrink-0 items-center gap-1.5">
-          <StepSlider
-            ariaLabel="承認"
+          <select
+            aria-label="承認"
             title="この会話での承認レベル（.env の上限まで）"
-            prefix="承認"
-            options={[
-              { value: 'ask', label: '確認', disabled: 0 > maxLevel, tone: 'ok' },
-              { value: 'auto_edit', label: '編集自動', disabled: 1 > maxLevel, tone: 'warn' },
-              { value: 'auto', label: '全自動', disabled: 2 > maxLevel, tone: 'danger' },
-            ]}
             value={approval}
-            onChange={(value) => change({ approval_mode: value as ApprovalMode })}
-          />
+            onChange={(event) => change({ approval_mode: event.target.value as ApprovalMode })}
+            className="shrink-0 rounded-lg border border-border bg-bg px-2 py-1.5 text-sm"
+          >
+            {LEVELS.map((level, idx) => (
+              <option key={level} value={level} disabled={idx > maxLevel}>{APPROVAL_LABEL[level]}</option>
+            ))}
+          </select>
           {rules.length > 0 && (
             <button onClick={() => change({ clear_allow_rules: true })}
               title="この会話で記憶した「常に許可」ルールを消す"
-              className="ui-pop shrink-0 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:border-danger hover:text-danger">
+              className="shrink-0 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:border-danger hover:text-danger">
               記憶を消す({rules.length})
             </button>
           )}
@@ -461,7 +462,7 @@ export default function ChatView(props: Props) {
       {mode === 'code' && project && props.onOpenDocs && (
         <button onClick={() => props.onOpenDocs?.(project)}
           title={`${project} を文書（Docs）で開く`}
-          className="ui-pop flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted hover:text-fg">
+          className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted hover:text-fg">
           <FileText className="size-3.5" aria-hidden />文書で開く
         </button>
       )}
@@ -469,7 +470,7 @@ export default function ChatView(props: Props) {
         <button onClick={() => change({ plan_mode: !planning })} aria-pressed={planning}
           title={planning ? '計画モード: 調べて計画を提示し、承認するまで編集しません。押すと通常に戻します'
             : '計画モードにする: 先に調べて計画を提示し、承認してから編集します（Claude Code）'}
-          className={`ui-pop shrink-0 rounded-lg border px-2 py-1.5 text-sm ${planning ? 'border-accent bg-accent/10 text-accent' : 'border-border text-muted hover:text-fg'}`}>
+          className={`shrink-0 rounded-lg border px-2 py-1.5 text-sm ${planning ? 'border-accent bg-accent/10 text-accent' : 'border-border text-muted hover:text-fg'}`}>
           計画モード{planning ? ': オン' : ''}
         </button>
       )}
@@ -539,6 +540,9 @@ export default function ChatView(props: Props) {
               message={message}
               providers={executors}
               streaming={live && live.messageId === message.id ? live : undefined}
+              project={project}
+              projects={props.projects}
+              onOpenFile={props.onOpenFile}
               onFork={() => fork(message.id)}
               onRetryElsewhere={index === messages.length - 1 && !live ? () => retryElsewhere(index) : undefined}
             />
@@ -720,7 +724,7 @@ export default function ChatView(props: Props) {
         <UsageMeter executor={executor} />
       </div>
     </main>
-    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} onAskAi={props.onAskAi} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
+    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} onAskAi={props.onAskAi} onOpenFile={props.onOpenFile} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
     </div>
   )
 }

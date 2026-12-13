@@ -111,8 +111,8 @@ export type EditorSelection = { fromLine: number; toLine: number; text: string }
  */
 export default function Editor({ docKey, path, text, readOnly, jump, notePaths = [], onChange, onSave, onSelectionChange }: {
   docKey: string; path: string; text: string; readOnly: boolean
-  /** Move the cursor to this line; a new `tick` repeats a jump to the same line */
-  jump?: { line: number; tick: number } | null
+  /** Move the cursor (or highlight a range) to this line; a new `tick` repeats a jump to the same line */
+  jump?: { line: number; endLine?: number; tick: number } | null
   notePaths?: string[]
   onChange: (text: string) => void; onSave: () => void
   onSelectionChange?: (selection: EditorSelection) => void
@@ -175,8 +175,15 @@ export default function Editor({ docKey, path, text, readOnly, jump, notePaths =
   useEffect(() => {
     const view = editor.current
     if (!view || !jump) return
-    const line = view.state.doc.line(Math.max(1, Math.min(jump.line, view.state.doc.lines)))
-    view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
+    const total = view.state.doc.lines
+    const startLine = view.state.doc.line(Math.max(1, Math.min(jump.line, total)))
+    const endLine = jump.endLine && jump.endLine >= jump.line
+      ? view.state.doc.line(Math.max(1, Math.min(jump.endLine, total)))
+      : null
+    view.dispatch({
+      selection: endLine ? { anchor: startLine.from, head: endLine.to } : { anchor: startLine.from },
+      effects: EditorView.scrollIntoView(startLine.from, { y: 'center' }),
+    })
     view.focus()
   }, [jump, docKey])
 

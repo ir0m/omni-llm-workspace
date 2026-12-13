@@ -1,22 +1,24 @@
 /** Context-aware AI side drawer (spec.md P3: AI on every screen with minimal-token context). */
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, ExternalLink, LoaderCircle, Sparkles, X } from 'lucide-react'
-import { api, joinText, uploadAttachment, type AiContextPack, type Block, type Executor, type Target } from '../api'
+import { api, joinText, uploadAttachment, type AiContextPack, type Block, type Executor, type ProjectList, type Target } from '../api'
 import { applyUpdate } from '../blocks'
 import { useBackClose } from '../backClose'
+import type { DocsTarget } from '../fileLinks'
 import { firstTarget, startTarget, usable } from './ExecutorPicker'
 import { Markdown } from './MessageView'
-import { StepSlider } from './StepSlider'
 
 const EFFORT_LABEL: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大' }
 const KIND_BADGE: Record<Executor['kind'], string> = { local: 'ローカル', api: 'クラウドAPI', subscription: 'サブスク' }
 
-export default function AiDrawer({ open, onClose, executors, context, onOpenConversation, onChanged, onError }: {
+export default function AiDrawer({ open, onClose, executors, projects, context, onOpenConversation, onOpenFile, onChanged, onError }: {
   open: boolean
   onClose: () => void
   executors: Executor[]
+  projects?: ProjectList | null
   context: AiContextPack | null
   onOpenConversation: (id: string) => void
+  onOpenFile?: (target: DocsTarget) => void
   onChanged: () => void
   onError: (error: unknown) => void
 }) {
@@ -25,7 +27,6 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
   const [target, setTarget] = useState<Target | null>(null)
   const [prompt, setPrompt] = useState('')
   const [includeContext, setIncludeContext] = useState(true)
-  const [includeLog, setIncludeLog] = useState(false)
   const [busy, setBusy] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [blocks, setBlocks] = useState<Block[]>([])
@@ -65,10 +66,6 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
             attachmentIds.push(uploaded.id)
           }
         }
-      }
-      if (includeLog) {
-        const log = await api.sharedLog({ project: context?.project ?? undefined, limit: 8, max_chars: 1000 })
-        if (log.entries.length > 0) parts.push(`## サーバー共有ログ（直近）\n${log.digest}`)
       }
       parts.push(trimmed)
       const fullText = parts.join('\n\n')
@@ -123,7 +120,7 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
 
   return (
     <aside aria-label="AI パネル"
-      className="ui-enter-left fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-bg/95 shadow-2xl backdrop-blur-md lg:static lg:z-auto lg:w-96 lg:shrink-0 lg:shadow-none">
+      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-bg shadow-2xl lg:static lg:z-auto lg:w-96 lg:shrink-0 lg:shadow-none">
       <header className="flex items-center gap-2 border-b border-border px-3 py-2">
         <Sparkles className="size-4 text-accent" aria-hidden />
         <h2 className="flex-1 text-sm font-semibold">AI パネル</h2>
@@ -158,17 +155,12 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
             </select>
           )}
           {model && model.efforts.length > 0 && target && (
-            <StepSlider
-              ariaLabel="AIパネルの思考の深さ"
-              prefix="深さ"
-              compact
-              options={[
-                { value: '', label: '既定' },
-                ...model.efforts.map((effort) => ({ value: effort, label: EFFORT_LABEL[effort] ?? effort })),
-              ]}
-              value={target.effort ?? ''}
-              onChange={(value) => setTarget({ ...target, effort: value || null })}
-            />
+            <select aria-label="AIパネルの思考の深さ" value={target.effort ?? ''}
+              onChange={(event) => setTarget({ ...target, effort: event.target.value || null })}
+              className="rounded-lg border border-border bg-bg px-2 py-1">
+              <option value="">深さ: 既定</option>
+              {model.efforts.map((effort) => <option key={effort} value={effort}>{EFFORT_LABEL[effort] ?? effort}</option>)}
+            </select>
           )}
         </div>
         {executor && (
@@ -185,15 +177,11 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
             <span className="min-w-0 flex-1">最小文脈を添付（{context.summary}）</span>
           </label>
         )}
-        <label className="flex items-center gap-2 text-muted">
-          <input type="checkbox" checked={includeLog} onChange={(event) => setIncludeLog(event.target.checked)} />
-          <span>サーバー共有ログの要約を添える（省トークン）</span>
-        </label>
         {context && context.presets.length > 0 && (
           <div className="flex flex-wrap gap-1 pt-0.5">
             {context.presets.map((preset) => (
               <button key={preset.label} disabled={busy || !target} onClick={() => void run(preset.prompt)}
-                className="ui-pop rounded-full border border-border bg-bg px-2.5 py-1 text-[11px] hover:border-accent hover:text-accent disabled:opacity-40">
+                className="rounded-full border border-border bg-bg px-2.5 py-1 text-[11px] hover:border-accent hover:text-accent disabled:opacity-40">
                 {preset.label}
               </button>
             ))}
@@ -206,7 +194,7 @@ export default function AiDrawer({ open, onClose, executors, context, onOpenConv
         {busy && !replyText && (
           <p className="flex items-center gap-2 text-muted"><LoaderCircle className="size-4 animate-spin" aria-hidden />応答を生成中…</p>
         )}
-        {replyText ? <Markdown text={replyText} /> : !busy && (
+        {replyText ? <Markdown text={replyText} project={context?.project} projects={projects} onOpenFile={onOpenFile} /> : !busy && (
           <p className="text-xs text-muted">開いているファイル・PDFページ・手書きノート・エラー出力の最小文脈だけを抜き出して AI に頼めます。</p>
         )}
       </div>

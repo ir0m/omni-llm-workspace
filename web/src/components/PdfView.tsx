@@ -4,7 +4,6 @@ import { ChevronLeft, ChevronRight, Eraser, Highlighter, List, Pen, RotateCw, Sa
 import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { api, ApiError } from '../api'
-import { RangeSlider } from './StepSlider'
 import { useHorizontalSwipe } from '../swipe'
 
 GlobalWorkerOptions.workerSrc = workerUrl
@@ -36,9 +35,9 @@ export function usePdf(url: string | null): { pdf: PDFDocumentProxy | null; erro
 }
 
 /** One page drawn to fit its box: the full width (`fit="width"`), or the whole page inside the box (`fit="page"`). */
-export function PdfPage({ pdf, number, fit = 'width', lazy = false, zoom = 1, rotation = 0, className = '',
+export function PdfPage({ pdf, number, fit = 'width', lazy = false, rotation = 0, className = '',
   strokes = [], annotating = false, tool = 'pen', color = '#ef4444', width = 0.004, onAddStroke, onEraseStroke, onVisible }: {
-  pdf: PDFDocumentProxy; number: number; fit?: 'width' | 'page'; lazy?: boolean; zoom?: number; rotation?: number; className?: string
+  pdf: PDFDocumentProxy; number: number; fit?: 'width' | 'page'; lazy?: boolean; rotation?: number; className?: string
   strokes?: PdfStroke[]; annotating?: boolean; tool?: 'pen' | 'highlighter' | 'eraser'; color?: string; width?: number
   onAddStroke?: (page: number, stroke: PdfStroke) => void
   onEraseStroke?: (page: number, id: string) => void
@@ -87,7 +86,7 @@ export function PdfPage({ pdf, number, fit = 'width', lazy = false, zoom = 1, ro
       if (cancelled || !target) return
       const base = page.getViewport({ scale: 1, rotation })
       setRatio(base.height / base.width)
-      const scale = (height ? Math.min(size.width / base.width, height / base.height) : (size.width / base.width) * zoom)
+      const scale = height ? Math.min(size.width / base.width, height / base.height) : size.width / base.width
       const density = Math.min(window.devicePixelRatio || 1, 2)
       const viewport = page.getViewport({ scale: scale * density, rotation })
       target.width = Math.floor(viewport.width)
@@ -106,7 +105,7 @@ export function PdfPage({ pdf, number, fit = 'width', lazy = false, zoom = 1, ro
       if (!cancelled) setFailed(reason instanceof Error ? reason.message : 'ページを描画できませんでした')
     })
     return () => { cancelled = true; task?.cancel() }
-  }, [pdf, number, visible, size.width, height, zoom, rotation])
+  }, [pdf, number, visible, size.width, height, rotation])
 
   function pointOf(event: React.PointerEvent<SVGSVGElement>): [number, number] {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -116,7 +115,7 @@ export function PdfPage({ pdf, number, fit = 'width', lazy = false, zoom = 1, ro
 
   return <div ref={box} data-pdf-page={number}
     className={`${fit === 'page' ? 'flex h-full w-full items-center justify-center' : 'flex w-full justify-center'} ${className}`}
-    style={fit === 'width' && size.width ? { minHeight: size.width * zoom * ratio } : undefined}>
+    style={fit === 'width' && size.width ? { minHeight: size.width * ratio } : undefined}>
     {failed && <p role="alert" className="p-3 text-sm text-danger">{number}ページを表示できません: {failed}</p>}
     <div className={`relative ${failed ? 'hidden' : ''}`} style={renderBox.w ? { width: renderBox.w, height: renderBox.h } : undefined}>
       <canvas ref={canvas} role="img" aria-label={`${number}ページ`} className="block bg-white shadow" />
@@ -171,18 +170,18 @@ export function PdfPage({ pdf, number, fit = 'width', lazy = false, zoom = 1, ro
   </div>
 }
 
-/** Interactive PDF viewer with page jump, zoom, rotate, outline, text search, non-destructive annotations, and AI page handoff. */
-export default function PdfView({ url, project, path, canEdit = false, onAskAi }: {
+/** Clean PDF viewer with page jump, rotate, outline, text search, non-destructive annotations, and AI page handoff. */
+export default function PdfView({ url, project, path, canEdit = false, initialPage, onAskAi }: {
   url: string | null
   project?: string
   path?: string
   canEdit?: boolean
+  initialPage?: { page: number; tick: number } | null
   onAskAi?: (page: number) => void
 }) {
   const { pdf, error, loading } = usePdf(url)
   const container = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState(1)
-  const [zoom, setZoom] = useState(1)
   const [rotation, setRotation] = useState(0)
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [outline, setOutline] = useState<OutlineEntry[]>([])
@@ -193,7 +192,6 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
   const [annotating, setAnnotating] = useState(false)
   const [tool, setTool] = useState<'pen' | 'highlighter' | 'eraser'>('highlighter')
   const [color, setColor] = useState('#f59e0b')
-  const [annotSize, setAnnotSize] = useState(5)
   const [annots, setAnnots] = useState<Record<string, PdfStroke[]>>({})
   const [annotHash, setAnnotHash] = useState<string | null>(null)
   const [annotDirty, setAnnotDirty] = useState(false)
@@ -253,6 +251,12 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
     const target = container.current?.querySelector(`[data-pdf-page="${clamped}"]`)
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [pdf])
+
+  useEffect(() => {
+    if (!pdf || !initialPage) return
+    const timer = window.setTimeout(() => jumpTo(initialPage.page), 60)
+    return () => window.clearTimeout(timer)
+  }, [pdf, initialPage, jumpTo])
 
   const pageSwipe = useHorizontalSwipe({
     enabled: !annotating && !!pdf && pdf.numPages > 1,
@@ -328,7 +332,7 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
   if (error && !pdf) return <p role="alert" className="p-4 text-sm text-danger">PDFを表示できません: {error}</p>
   if (!pdf) return <p className="p-4 text-sm text-muted">{loading ? 'PDFを読み込み中…' : ''}</p>
 
-  const btn = 'ui-pop rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
+  const btn = 'rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -341,32 +345,8 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
           <span>/ {pdf.numPages}</span>
         </label>
         <button onClick={() => jumpTo(page + 1)} disabled={page >= pdf.numPages} className={btn} aria-label="次のページ"><ChevronRight className="size-3.5" /></button>
-        {pdf.numPages > 1 && (
-          <RangeSlider
-            ariaLabel="ページ移動"
-            title="ページをスライダーで移動"
-            min={1}
-            max={pdf.numPages}
-            step={1}
-            value={page}
-            format={(v) => `${v}頁`}
-            onChange={jumpTo}
-            widthClass="w-16 sm:w-24"
-          />
-        )}
 
         <span className="mx-1 h-4 w-px bg-border" />
-        <RangeSlider
-          ariaLabel="PDF拡大率"
-          title="拡大率（クリックで100%に戻す）"
-          min={0.5}
-          max={2.5}
-          step={0.1}
-          value={zoom}
-          defaultValue={1}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={setZoom}
-        />
         <button onClick={() => setRotation((r) => (r + 90) % 360)} className={btn} aria-label="回転" title="90°回転"><RotateCw className="size-3.5" /></button>
 
         {outline.length > 0 && (
@@ -387,7 +367,7 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
 
         {onAskAi && (
           <button onClick={() => onAskAi(page)}
-            className="ui-pop ml-auto flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs text-accent-fg" title="表示中の1ページだけ抽出してAIへ渡す（省トークン）">
+            className="ml-auto flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs text-accent-fg" title="表示中の1ページだけ抽出してAIへ渡す（省トークン）">
             <Sparkles className="size-3.5" />{page}頁をAIへ
           </button>
         )}
@@ -417,24 +397,11 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
             className={`${btn} flex items-center gap-1 ${tool === 'eraser' ? 'bg-raised text-fg' : ''}`}><Eraser className="size-3.5" />消しゴム</button>
           {(['#f59e0b', '#ef4444', '#2563eb', '#16a34a'] as const).map((c) => (
             <button key={c} onClick={() => setColor(c)} aria-label={`色 ${c}`}
-              className={`ui-pop-lg size-5 rounded-full border ${color === c ? 'ring-2 ring-accent' : 'border-border'}`} style={{ backgroundColor: c }} />
+              className={`size-5 rounded-full border ${color === c ? 'ring-2 ring-accent' : 'border-border'}`} style={{ backgroundColor: c }} />
           ))}
-          <RangeSlider
-            ariaLabel="注釈の太さ"
-            title="注釈ペンの太さ（クリックで標準に戻す）"
-            min={2}
-            max={12}
-            step={1}
-            value={annotSize}
-            defaultValue={5}
-            dotColor={color}
-            format={(v) => `${v}px`}
-            onChange={setAnnotSize}
-            widthClass="w-16"
-          />
           <button onClick={undoStroke} className={btn} aria-label="1つ戻す"><Undo2 className="size-3.5" /></button>
           <button onClick={() => void saveAnnots()} disabled={!annotDirty}
-            className="ui-pop ml-auto flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-accent-fg disabled:opacity-40">
+            className="ml-auto flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-accent-fg disabled:opacity-40">
             <Save className="size-3.5" />注釈を保存
           </button>
           {annotMsg && <span className="text-muted">{annotMsg}</span>}
@@ -473,13 +440,12 @@ export default function PdfView({ url, project, path, canEdit = false, onAskAi }
                   pdf={pdf}
                   number={num}
                   lazy
-                  zoom={zoom}
                   rotation={rotation}
                   strokes={annots[String(num)] ?? []}
                   annotating={annotating}
                   tool={tool}
                   color={color}
-                  width={tool === 'highlighter' ? annotSize * 0.0044 : annotSize * 0.00085}
+                  width={tool === 'highlighter' ? 0.022 : 0.004}
                   onAddStroke={addStroke}
                   onEraseStroke={eraseStroke}
                   onVisible={setPage}

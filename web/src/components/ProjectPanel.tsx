@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, File, Folder, Link, RefreshCw, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, ExternalLink, File, Folder, Link, RefreshCw, X } from 'lucide-react'
 import { lazy, Suspense } from 'react'
 import WorktreePanel from './WorktreePanel'
+import type { DocsTarget } from '../fileLinks'
 import { PANEL, Resizer, useWidth, widthVar } from '../resize'
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
 const ScriptsPanel = lazy(() => import('./ScriptsPanel'))
@@ -92,7 +93,7 @@ export function Tree(props: TreeProps) {
   </>
 }
 
-export default function ProjectPanel({ project, revision, capabilities, others = 0, onAskAi, onChanged, onClose }: { project: string; revision: number; capabilities: string[]; others?: number; onAskAi?: (pack: AiContextPack) => void; onChanged: () => void; onClose: () => void }) {
+export default function ProjectPanel({ project, revision, capabilities, others = 0, onAskAi, onOpenFile, onChanged, onClose }: { project: string; revision: number; capabilities: string[]; others?: number; onAskAi?: (pack: AiContextPack) => void; onOpenFile?: (target: DocsTarget) => void; onChanged: () => void; onClose: () => void }) {
   const size = useWidth('panel', PANEL, others)
   const [tab, setTab] = useState<'files' | 'diff' | 'terminal' | 'scripts' | 'worktrees'>('files')
   const [refresh, setRefresh] = useState(0)
@@ -217,9 +218,16 @@ export default function ProjectPanel({ project, revision, capabilities, others =
           {changes?.is_git && STAGES.every(({ key }) => !changes[key].length) && <p className="p-3 text-sm text-muted">変更はありません</p>}
         </>}
       </div>
-      {selected && <div className="flex items-start gap-2 border-b border-border px-3 py-2 text-xs">
+      {selected && <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
         <span className="min-w-0 flex-1 break-all">{selected}</span>
         {preview && <span className="shrink-0 text-muted">{sizeLabel(preview.size)}</span>}
+        {onOpenFile && (
+          <button onClick={() => onOpenFile({ project, path: selected })}
+            className="flex shrink-0 items-center gap-1 rounded border border-border px-2 py-0.5 text-muted hover:text-accent"
+            title={`${project}/${selected} を文書で開く`}>
+            <ExternalLink className="size-3" aria-hidden />文書で開く
+          </button>
+        )}
       </div>}
       <div className="min-h-0 flex-1 overflow-auto pb-[env(safe-area-inset-bottom)]" tabIndex={0} aria-label="ファイルの内容">
         {!selected && <p className="p-4 text-sm text-muted">{tab === 'files' ? 'ファイルを選択すると内容を表示します' : '変更ファイルを選択すると差分を表示します'}</p>}

@@ -6,6 +6,7 @@ import { Tree } from './ProjectPanel'
 import { extractOutline, type EditorSelection } from './Editor'
 import { emptyInkSvg, isInkNote, renderInkToPng } from './InkNote'
 import { isMarp, type DeckSpec } from '../deckSpec'
+import type { DocsTarget } from '../fileLinks'
 import { PREVIEW, Resizer, TREE, useWidth, widthVar } from '../resize'
 
 const Editor = lazy(() => import('./Editor'))
@@ -51,9 +52,27 @@ function snippetAround(fullText: string, sel: EditorSelection | null): { range: 
   return { range: `${start + 1}〜${end}行`, text: lines.slice(start, end).join('\n').slice(0, 6000) }
 }
 
-export default function DocsView({ projects, initialProject, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onProjectsChanged, onOpenCode, onAskAi, onError }: {
+type PendingJump = { path: string; line?: number; endLine?: number; heading?: string; page?: number; tick: number }
+
+function findHeadingLine(text: string, heading: string): number {
+  const needle = heading.trim()
+  const lower = needle.toLowerCase()
+  const lines = text.split('\n')
+  return lines.findIndex((value) => {
+    if (needle.startsWith('^')) return value.trimEnd().endsWith(needle)
+    const stripped = value
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^=+\s+/, '')
+      .replace(/^\\(?:chapter|section|subsection|subsubsection)\*?\{([^}]+)\}.*$/, '$1')
+      .replace(/\s+#+\s*$/, '')
+      .trim()
+    return stripped === needle || stripped.toLowerCase() === lower
+  })
+}
+
+export default function DocsView({ projects, initialTarget, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onProjectsChanged, onOpenCode, onAskAi, onError }: {
   projects: ProjectList | null
-  initialProject?: { name: string; tick: number } | null
+  initialTarget?: (DocsTarget & { tick: number }) | null
   canEdit: boolean; canCompile: boolean
   /** showMenu: the button for the conversation list (not needed where apps have their own switcher) */
   onOpenMenu: () => void; showMenu?: boolean; sidebarHidden?: boolean; sideWidth?: number
@@ -62,9 +81,12 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   onAskAi?: (pack: AiContextPack) => void
   onError: (error: unknown) => void
 }) {
-  const [project, setProject] = useState<string | null>(() => remembered().project ?? null)
-  const [path, setPath] = useState<string | null>(() => remembered().path ?? null)
-  const [tabs, setTabs] = useState<string[]>(() => (remembered().path ? [remembered().path!] : []))
+  const [project, setProject] = useState<string | null>(() => initialTarget?.project ?? remembered().project ?? null)
+  const [path, setPath] = useState<string | null>(() => (initialTarget ? (initialTarget.path ?? null) : (remembered().path ?? null)))
+  const [tabs, setTabs] = useState<string[]>(() => {
+    const start = initialTarget ? initialTarget.path : remembered().path
+    return start ? [start] : []
+  })
   const [showHidden, setShowHidden] = useState(() => remembered().showHidden === true)
   const [sideTab, setSideTab] = useState<SideTab>('files')
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -77,16 +99,20 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState('')
   const [view, setView] = useState<View>('split')
-  const [treeOpen, setTreeOpen] = useState(true)
+  const [treeOpen, setTreeOpen] = useState(() => !(initialTarget?.path && !window.matchMedia('(min-width: 1024px)').matches))
   const tree = useWidth('tree', TREE, sideWidth)
   const previewSize = useWidth('preview', PREVIEW, sideWidth + (treeOpen ? tree.width : 0))
   const [version, setVersion] = useState(0)
   const [noteIndex, setNoteIndex] = useState<NoteIndex>({ notes: [], paths: [], backlinks: [], results: [], truncated: false })
   const [query, setQuery] = useState('')
-  const [codeQuery, setCodeQuery] = useState('')
   const [codeSearch, setCodeSearch] = useState<ProjectSearchResult | null>(null)
   const [indexError, setIndexError] = useState<string | null>(null)
-  const [fragment, setFragment] = useState('')
+  const [pendingJump, setPendingJump] = useState<PendingJump | null>(() =>
+    initialTarget?.path && (initialTarget.line || initialTarget.heading || initialTarget.page)
+      ? { path: initialTarget.path, line: initialTarget.line, endLine: initialTarget.endLine, heading: initialTarget.heading, page: initialTarget.page, tick: initialTarget.tick }
+      : null,
+  )
+  const [pdfJump, setPdfJump] = useState<{ page: number; tick: number } | null>(null)
   const [form, setForm] = useState<Form | null>(null)
   const [folder, setFolder] = useState<string | null>(null)
   const [built, setBuilt] = useState<{ key: string; result: CompileResult } | null>(null)
@@ -94,11 +120,12 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const [buildError, setBuildError] = useState<string | null>(null)
   const [pdfVersion, setPdfVersion] = useState(0)
   const [logOpen, setLogOpen] = useState(false)
-  const [jump, setJump] = useState<{ line: number; tick: number } | null>(null)
+  const [jump, setJump] = useState<{ line: number; endLine?: number; tick: number } | null>(null)
   const [selection, setSelection] = useState<EditorSelection | null>(null)
   const [rawInk, setRawInk] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const moreRef = useRef<HTMLDivElement>(null)
+  const lastTargetTick = useRef<number | null>(initialTarget?.tick ?? null)
   const buildSerial = useRef(0)
   const [presenting, setPresenting] = useState<DeckSpec | null>(null)
   const uploadInput = useRef<HTMLInputElement>(null)
@@ -107,12 +134,41 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const previewTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    if (initialProject && initialProject.name !== project) {
-      setProject(initialProject.name)
-      setPath(null); setTabs([]); setFolder(null); setForm(null); setTreeOpen(true)
+    if (!initialTarget || initialTarget.tick === lastTargetTick.current) return
+    lastTargetTick.current = initialTarget.tick
+    const sameProject = initialTarget.project === project
+    const samePath = sameProject && !!initialTarget.path && initialTarget.path === path
+    if (!samePath && dirty && !window.confirm('保存していない変更があります。破棄して移動しますか？')) return
+    setForm(null)
+    setFolder(null)
+    if (!sameProject) {
+      setDirty(false)
+      setProject(initialTarget.project)
+      setPath(initialTarget.path ?? null)
+      setTabs(initialTarget.path ? [initialTarget.path] : [])
+      if (!initialTarget.path) setTreeOpen(true)
+    } else if (initialTarget.path) {
+      setTabs((prev) => (prev.includes(initialTarget.path!) ? prev : [...prev.slice(-9), initialTarget.path!]))
+      if (!samePath) {
+        setDirty(false)
+        setPath(initialTarget.path)
+      }
+    }
+    if (initialTarget.path) {
+      if (initialTarget.line || initialTarget.heading || initialTarget.page) {
+        setPendingJump({
+          path: initialTarget.path,
+          line: initialTarget.line,
+          endLine: initialTarget.endLine,
+          heading: initialTarget.heading,
+          page: initialTarget.page,
+          tick: initialTarget.tick,
+        })
+      }
+      if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialProject?.tick])
+  }, [initialTarget?.tick])
 
   const names = projects?.projects.map((item) => item.name) ?? []
   const known = project !== null && names.includes(project)
@@ -139,21 +195,33 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   }, [project, known, path, version, query])
 
   useEffect(() => {
-    if (!project || !known || !codeQuery.trim()) { setCodeSearch(null); return }
+    if (!project || !known || !query.trim()) { setCodeSearch(null); return }
     let active = true
     const timer = window.setTimeout(() => {
-      api.searchProject(project, codeQuery, 'all', showHidden).then((res) => { if (active) setCodeSearch(res) }).catch(() => {})
-    }, 220)
+      api.searchProject(project, query, 'all', showHidden).then((res) => { if (active) setCodeSearch(res) }).catch(() => {})
+    }, 240)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [project, known, codeQuery, showHidden])
+  }, [project, known, query, showHidden])
 
   useEffect(() => {
-    if (!fragment || !loaded || loaded.path !== path) return
-    const line = loaded.text.split('\n').findIndex((value) => fragment.startsWith('^') ? value.trimEnd().endsWith(fragment)
-      : value.replace(/^#{1,6}\s+/, '').replace(/\s+#+\s*$/, '').trim() === fragment)
-    if (line >= 0) { setJump({ line: line + 1, tick: Date.now() }); setView('edit') }
-    setFragment('')
-  }, [fragment, loaded, path])
+    if (!pendingJump) return
+    if (loaded && loaded.path === pendingJump.path) {
+      if (pendingJump.line) {
+        setJump({ line: pendingJump.line, endLine: pendingJump.endLine, tick: pendingJump.tick })
+        setView((current) => (current === 'preview' ? 'edit' : current))
+      } else if (pendingJump.heading) {
+        const line = findHeadingLine(loaded.text, pendingJump.heading)
+        if (line >= 0) {
+          setJump({ line: line + 1, tick: pendingJump.tick })
+          setView((current) => (current === 'preview' ? 'edit' : current))
+        }
+      }
+      setPendingJump(null)
+    } else if (other?.kind === 'pdf' && other.path === pendingJump.path && pendingJump.page) {
+      setPdfJump({ page: pendingJump.page, tick: pendingJump.tick })
+      setPendingJump(null)
+    }
+  }, [pendingJump, loaded, other])
 
   useEffect(() => {
     if (projects && project !== null && !names.includes(project)) { setProject(null); setPath(null); setTabs([]) }
@@ -174,7 +242,7 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const load = useCallback(async (target: string, file: string) => {
     window.clearTimeout(previewTimer.current)
     const current = ++serial.current
-    setLoaded(null); setOther(null)
+    setLoaded(null); setOther(null); setJump(null); setPdfJump(null)
     setLoading(true); setProblem(null); setConflict(false); setSelection(null); setRawInk(false)
     try {
       const data = await api.fileFull(target, file)
@@ -192,7 +260,7 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
     } catch (error) {
       if (current !== serial.current) return
       if (error instanceof ApiError && error.status === 401) { onError(error); return }
-      setLoaded(null); setOther(null); setDirty(false)
+      setLoaded(null); setOther(null); setJump(null); setPdfJump(null); setDirty(false)
       setProblem(error instanceof Error ? error.message : '読み込めませんでした')
     } finally {
       if (current === serial.current) setLoading(false)
@@ -225,7 +293,7 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const loadedKey = loaded ? `${loaded.path}:${loaded.serial}` : null
   useEffect(() => {
     buildSerial.current++
-    setBuilt(null); setBuildError(null); setBuilding(false); setLogOpen(false); setJump(null)
+    setBuilt(null); setBuildError(null); setBuilding(false); setLogOpen(false)
     if (canCompile && project && loaded && isCompiled(loaded.path)) void compile(project, loaded.path)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedKey, canCompile, compile])
@@ -233,19 +301,28 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
   const leave = () => !dirty || window.confirm('保存していない変更があります。破棄して移動しますか？')
 
   function open(next: string, heading = '', targetLine?: number) {
+    let line = targetLine
+    let endLine: number | undefined
+    let frag = heading
+    if (!line && frag) {
+      const m = frag.match(/^L(\d+)(?:-L?(\d+))?$/i)
+      if (m) {
+        line = Number(m[1])
+        endLine = m[2] ? Number(m[2]) : undefined
+        frag = ''
+      }
+    }
     setFolder(null)
     setTabs((prev) => (prev.includes(next) ? prev : [...prev.slice(-9), next]))
     if (next === path) {
-      if (targetLine) setJump({ line: targetLine, tick: Date.now() })
-      else setFragment(heading)
+      if (line || frag) setPendingJump({ path: next, line, endLine, heading: frag || undefined, tick: Date.now() })
       return
     }
     if (!leave()) return
-    setFragment(heading)
+    setPendingJump(line || frag ? { path: next, line, endLine, heading: frag || undefined, tick: Date.now() } : null)
     setDirty(false)
     setPath(next)
     setForm(null)
-    if (targetLine) window.setTimeout(() => setJump({ line: targetLine, tick: Date.now() }), 120)
     if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
   }
 
@@ -500,16 +577,16 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
     }
   }, [moreOpen])
 
-  const icon = 'ui-pop rounded-lg p-1.5 text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
+  const icon = 'rounded-lg p-1.5 text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
   const pathParts = path ? path.split('/') : []
   const hasOverflow = (known && !!onOpenCode) || (!!project && !!path) || deck?.kind === 'pdf' || (!!loaded && isInkNote(loaded.path))
 
   return <main className="flex min-w-0 flex-1 flex-col">
     <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-      {showMenu && <button onClick={onOpenMenu} className={`ui-pop rounded-lg p-1.5 text-muted hover:text-fg ${sidebarHidden ? '' : 'md:hidden'}`}
+      {showMenu && <button onClick={onOpenMenu} className={`rounded-lg p-1.5 text-muted hover:text-fg ${sidebarHidden ? '' : 'md:hidden'}`}
         aria-label="会話一覧" title={sidebarHidden ? 'サイドバーを表示' : undefined}><Menu className="size-5" aria-hidden /></button>}
       <button onClick={() => setTreeOpen((value) => !value)} aria-pressed={treeOpen} aria-label="ファイル一覧" title="ファイル一覧"
-        className={`ui-pop rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
+        className={`rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
       <select value={known ? project! : ''} aria-label="プロジェクト"
         onChange={(event) => { if (leave()) { setDirty(false); setProject(event.target.value || null); setPath(null); setTabs([]); setFolder(null); setForm(null); setTreeOpen(true) } }}
         className="min-w-0 max-w-[9rem] rounded-lg border border-border bg-bg px-2 py-1 text-sm sm:max-w-[13rem]">
@@ -518,7 +595,7 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
       </select>
       {known && onOpenCode && (
         <button onClick={() => onOpenCode(project!)} title="このプロジェクトでAIのCode会話を開く"
-          className="ui-pop hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg md:inline-flex">
+          className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg md:inline-flex">
           <Bot className="size-3.5" aria-hidden />Code
         </button>
       )}
@@ -542,40 +619,40 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
             </span>
           )
         }) : (
-          <span className="truncate text-muted">{known ? 'ファイルを選択' : 'Docs'}</span>
+          <span className="truncate text-muted">{known ? 'ファイルを選択してください' : '文書'}</span>
         )}
       </nav>
       <span className="flex-1 sm:hidden" />
       {loaded && !ink && onAskAi && (
-        <button onClick={askAiAboutEditor} className="ui-pop flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
+        <button onClick={askAiAboutEditor} className="flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
           title="選択範囲（またはカーソル周辺）だけをAIパネルへ渡す">
           <Sparkles className="size-3.5" aria-hidden /><span className="hidden sm:inline">AIに聞く</span>
         </button>
       )}
       {deck && <button aria-label="発表" onClick={() => setPresenting(deck)} title={dirty ? '保存済みの内容で発表します' : '発表者ビューを開く'}
-        className="ui-pop flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-sm text-muted hover:text-fg">
+        className="flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-sm text-muted hover:text-fg">
         <Presentation className="size-4" aria-hidden /><span className="hidden sm:inline">発表</span>
       </button>}
       {hasPreview && <div className="flex rounded-lg border border-border" role="group" aria-label="表示の切り替え">
         {([['edit', '編集', SquarePen], ['split', '分割', Columns2], ['preview', '表示', Eye]] as const).map(([value, label, Icon]) =>
           <button key={value} onClick={() => { setView(value); if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false) }} aria-pressed={view === value} aria-label={label} title={label}
-            className={`ui-pop p-1.5 ${value === 'split' ? 'hidden lg:block' : ''} ${view === value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
+            className={`p-1.5 ${value === 'split' ? 'hidden lg:block' : ''} ${view === value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
             <Icon className="size-4" aria-hidden />
           </button>)}
       </div>}
       {loaded && <button onClick={() => void save()} disabled={!editable || !dirty || saving}
         title={canEdit ? '保存（Ctrl+S / ⌘S）' : '編集は無効です'}
-        className="ui-pop flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-sm text-accent-fg disabled:opacity-40">
+        className="flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-sm text-accent-fg disabled:opacity-40">
         <Save className="size-4" aria-hidden />{saving ? '保存中…' : '保存'}
       </button>}
       {hasOverflow && (
         <div ref={moreRef} className="relative">
           <button type="button" onClick={() => setMoreOpen((v) => !v)} aria-expanded={moreOpen} aria-label="その他のファイル操作" title="その他の操作"
-            className={`ui-pop rounded-lg border border-border p-1.5 ${moreOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
+            className={`rounded-lg border border-border p-1.5 ${moreOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
             <MoreHorizontal className="size-4" aria-hidden />
           </button>
           {moreOpen && (
-            <div className="ui-scale-in absolute right-0 top-full z-30 mt-1.5 min-w-48 rounded-xl border border-border bg-bg/95 p-1 text-xs shadow-xl backdrop-blur-md">
+            <div className="absolute right-0 top-full z-30 mt-1.5 min-w-48 rounded-xl border border-border bg-bg p-1 text-xs shadow-xl">
               {known && onOpenCode && (
                 <button type="button" onClick={() => { setMoreOpen(false); onOpenCode(project!) }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
@@ -700,30 +777,25 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
                 <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
                 ドットファイルを表示
               </label>
-              <input type="search" aria-label="ノートを検索" placeholder="ノートの名前・本文・タグを検索" value={query}
+              <input type="search" aria-label="ノートを検索" placeholder="ファイル名・本文・ノートを検索" value={query}
                 onChange={(event) => setQuery(event.target.value)} className="w-full rounded border border-border bg-bg px-2 py-1 text-xs" />
-              <input type="search" aria-label="プロジェクト全体を検索" placeholder="全ファイル名・コード本文を横断検索（0トークン）" value={codeQuery}
-                onChange={(event) => setCodeQuery(event.target.value)} className="w-full rounded border border-border bg-bg px-2 py-1 text-xs" />
               {indexError && <p role="alert" className="text-xs text-danger">{indexError}</p>}
               {noteIndex.truncated && <p className="text-xs text-muted">索引の上限に達しました。一部のノートは対象外です。</p>}
-              {query && <ul aria-label="検索結果" className="max-h-48 overflow-auto text-xs">
-                {searchResults.map((item) => <li key={item.path}><button className="w-full rounded p-1 text-left hover:bg-raised" onClick={() => open(item.path)}>
+              {query.trim() && <ul aria-label="検索結果" className="max-h-48 overflow-auto text-xs">
+                {searchResults.map((item) => <li key={`n:${item.path}`}><button className="w-full rounded p-1 text-left hover:bg-raised" onClick={() => open(item.path)}>
                   <span className="block text-accent">{item.path}</span><span className="block truncate text-muted">{item.snippet}</span>
                 </button></li>)}
-                {!searchResults.length && <li className="text-muted">一致するノートがありません</li>}
-              </ul>}
-              {codeSearch && codeQuery.trim() && <div aria-label="プロジェクト検索結果" className="max-h-48 space-y-1 overflow-auto text-xs">
-                {codeSearch.files.map((p) => (
-                  <button key={`f:${p}`} onClick={() => open(p)} className="block w-full truncate rounded p-1 text-left text-accent hover:bg-raised">{p}</button>
+                {codeSearch?.files.filter((p) => !searchResults.some((n) => n.path === p)).map((p) => (
+                  <li key={`f:${p}`}><button onClick={() => open(p)} className="block w-full truncate rounded p-1 text-left text-accent hover:bg-raised">{p}</button></li>
                 ))}
-                {codeSearch.matches.map((m, idx) => (
-                  <button key={`m:${idx}`} onClick={() => open(m.path, '', m.line)} className="block w-full rounded p-1 text-left hover:bg-raised">
+                {codeSearch?.matches.map((m, idx) => (
+                  <li key={`m:${idx}`}><button onClick={() => open(m.path, '', m.line)} className="block w-full rounded p-1 text-left hover:bg-raised">
                     <span className="block truncate text-accent">{m.path}:{m.line}</span>
                     <span className="block truncate font-mono text-[11px] text-muted">{m.snippet}</span>
-                  </button>
+                  </button></li>
                 ))}
-                {!codeSearch.files.length && !codeSearch.matches.length && <p className="text-muted">一致するファイル・行がありません</p>}
-              </div>}
+                {!searchResults.length && !codeSearch?.files.length && !codeSearch?.matches.length && <li className="text-muted">一致するファイル・ノートがありません</li>}
+              </ul>}
               {path && <details open><summary className="cursor-pointer text-xs text-muted">バックリンク（{backlinks.length}）</summary>
                 <ul aria-label="バックリンク" className="max-h-32 overflow-auto text-xs">{backlinks.map((item) => <li key={item.path}>
                   <button className="truncate text-accent" onClick={() => open(item.path)}>{item.path}</button>
@@ -758,7 +830,8 @@ export default function DocsView({ projects, initialProject, canEdit, canCompile
           ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><ImageView src={api.imageUrl(project!, other.path, version)} name={other.path} /></Suspense>
           : other.kind === 'pdf' && !other.tooLarge
           ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
-              <PdfView url={api.pdfUrl(project!, other.path, version)} project={project!} path={other.path} canEdit={canEdit} onAskAi={(p) => void askAiAboutPdfPage(p)} />
+              <PdfView url={api.pdfUrl(project!, other.path, version)} project={project!} path={other.path} canEdit={canEdit}
+                initialPage={pdfJump} onAskAi={(p) => void askAiAboutPdfPage(p)} />
             </Suspense>
           : <p className="p-4 text-sm text-muted">{other.kind === 'image' ? '画像は32 MiBまで表示できます' : other.kind === 'pdf' ? 'PDFは64 MiBまで表示できます' : 'この形式は表示・編集できません'}</p>)}
         {loaded && ink && (

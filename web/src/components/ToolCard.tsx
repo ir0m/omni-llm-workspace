@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import {
-  Brain, Check, ChevronDown, ChevronRight, FileText, Globe, Loader2, MoveRight, Pencil, Search, SquareTerminal, Trash2,
+  Brain, Check, ChevronDown, ChevronRight, ExternalLink, FileText, Globe, Loader2, MoveRight, Pencil, Search, SquareTerminal, Trash2,
   Wrench, X,
 } from 'lucide-react'
-import type { ToolCall } from '../api'
+import type { ProjectList, ToolCall } from '../api'
 import { diffStats } from '../blocks'
+import { formatDocsTarget, resolveFileLink, type DocsTarget } from '../fileLinks'
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   read: FileText, edit: Pencil, delete: Trash2, move: MoveRight, search: Search, execute: SquareTerminal,
@@ -44,32 +45,61 @@ export function DiffView({ diff }: { diff: string }) {
   )
 }
 
-export function ToolCard({ block }: { block: ToolCall }) {
+function toolTarget(block: ToolCall, projects?: ProjectList | null, project?: string | null): DocsTarget | null {
+  if (block.kind === 'execute' || block.kind === 'delete' || block.kind === 'fetch' || block.kind === 'think') return null
+  const raw = block.path ?? block.locations?.[0]?.path
+  if (!raw) return null
+  const resolved = resolveFileLink(raw, projects, project)
+  if (!resolved) return null
+  const line = resolved.line ?? block.locations?.[0]?.line
+  return line ? { ...resolved, line } : resolved
+}
+
+export function ToolCard({ block, project, projects, onOpenFile }: {
+  block: ToolCall
+  project?: string | null
+  projects?: ProjectList | null
+  onOpenFile?: (target: DocsTarget) => void
+}) {
   const running = block.status !== 'completed' && block.status !== 'failed'
   const [open, setOpen] = useState(false)
   const Icon = ICONS[block.kind] ?? Wrench
   const stats = block.diff ? diffStats(block.diff) : null
   const tail = block.output ? block.output.trimEnd().split('\n').slice(-LIVE_LINES).join('\n') : ''
   const expandable = Boolean(block.diff || block.output)
+  const fileTarget = onOpenFile ? toolTarget(block, projects, project) : null
 
   return (
     <div className="rounded-lg border border-border bg-surface/50 text-sm">
-      <button
-        onClick={() => expandable && setOpen((value) => !value)}
-        className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left ${expandable ? '' : 'cursor-default'}`}
-      >
-        <Icon className="size-4 shrink-0 text-muted" />
-        <span className={`min-w-0 flex-1 truncate ${block.kind === 'execute' ? 'font-mono text-[13px]' : ''}`}>
-          {block.kind === 'execute' && <span className="text-muted">$ </span>}
-          {label(block)}
-        </span>
-        {stats && (stats.added > 0 || stats.removed > 0) && (
-          <span className="shrink-0 font-mono text-xs"><span className="text-ok">+{stats.added}</span> <span className="text-danger">−{stats.removed}</span></span>
+      <div className="flex items-center">
+        <button
+          onClick={() => expandable && setOpen((value) => !value)}
+          className={`flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left ${expandable ? '' : 'cursor-default'}`}
+        >
+          <Icon className="size-4 shrink-0 text-muted" />
+          <span className={`min-w-0 flex-1 truncate ${block.kind === 'execute' ? 'font-mono text-[13px]' : ''}`}>
+            {block.kind === 'execute' && <span className="text-muted">$ </span>}
+            {label(block)}
+          </span>
+          {stats && (stats.added > 0 || stats.removed > 0) && (
+            <span className="shrink-0 font-mono text-xs"><span className="text-ok">+{stats.added}</span> <span className="text-danger">−{stats.removed}</span></span>
+          )}
+          {block.note && <span className="shrink-0 text-xs text-warn">{block.note}</span>}
+          <Status block={block} />
+          {expandable && (open ? <ChevronDown className="size-4 shrink-0 text-muted" /> : <ChevronRight className="size-4 shrink-0 text-muted" />)}
+        </button>
+        {fileTarget && onOpenFile && (
+          <button
+            type="button"
+            onClick={() => onOpenFile(fileTarget)}
+            title={formatDocsTarget(fileTarget)}
+            aria-label={formatDocsTarget(fileTarget)}
+            className="mr-1.5 shrink-0 rounded p-1 text-muted hover:bg-raised hover:text-accent"
+          >
+            <ExternalLink className="size-3.5" aria-hidden />
+          </button>
         )}
-        {block.note && <span className="shrink-0 text-xs text-warn">{block.note}</span>}
-        <Status block={block} />
-        {expandable && (open ? <ChevronDown className="size-4 shrink-0 text-muted" /> : <ChevronRight className="size-4 shrink-0 text-muted" />)}
-      </button>
+      </div>
       {running && tail && !open && (
         <pre className="mx-2.5 mb-2 overflow-x-auto rounded bg-raised px-2 py-1 font-mono text-xs text-muted">{tail}</pre>
       )}
@@ -83,7 +113,12 @@ export function ToolCard({ block }: { block: ToolCall }) {
   )
 }
 
-export function ReadGroup({ blocks }: { blocks: ToolCall[] }) {
+export function ReadGroup({ blocks, project, projects, onOpenFile }: {
+  blocks: ToolCall[]
+  project?: string | null
+  projects?: ProjectList | null
+  onOpenFile?: (target: DocsTarget) => void
+}) {
   const [open, setOpen] = useState(false)
   return (
     <div className="rounded-lg border border-border bg-surface/50 text-sm">
@@ -94,8 +129,20 @@ export function ReadGroup({ blocks }: { blocks: ToolCall[] }) {
         {open ? <ChevronDown className="size-4 text-muted" /> : <ChevronRight className="size-4 text-muted" />}
       </button>
       {open && (
-        <ul className="px-2.5 pb-2 font-mono text-xs text-muted">
-          {blocks.map((block) => <li key={block.id} className="truncate">{label(block)}</li>)}
+        <ul className="space-y-0.5 px-2.5 pb-2 font-mono text-xs text-muted">
+          {blocks.map((block) => {
+            const target = onOpenFile ? toolTarget(block, projects, project) : null
+            return (
+              <li key={block.id} className="truncate">
+                {target && onOpenFile ? (
+                  <button type="button" onClick={() => onOpenFile(target)} title={formatDocsTarget(target)}
+                    className="max-w-full truncate text-left text-accent hover:underline">
+                    {label(block)}
+                  </button>
+                ) : label(block)}
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>

@@ -5,7 +5,8 @@ import remarkGfm from 'remark-gfm'
 import { mayHaveMath, prepareMath } from '../math'
 import { copyText, nodeText } from '../clipboard'
 import { Check, Copy, Download, File as FileIcon, GitBranch, X } from 'lucide-react'
-import { attachmentsOf, attachmentUrl, errorText, textOf, type AttachmentInfo, type Block, type Executor, type Message, type ToolCall, type Usage } from '../api'
+import { attachmentsOf, attachmentUrl, errorText, textOf, type AttachmentInfo, type Block, type Executor, type Message, type ProjectList, type ToolCall, type Usage } from '../api'
+import { formatDocsTarget, markdownUrlTransform, resolveFileLink, type DocsTarget } from '../fileLinks'
 import { PlanSummary } from './PlanBar'
 import { sizeLabel } from '../attach'
 import { isReading, ReadGroup, ToolCard } from './ToolCard'
@@ -88,17 +89,42 @@ function useMath(wanted: boolean): MathPlugins | null {
   return wanted ? plugins : null
 }
 
-export function Markdown({ text, image }: { text: string; image?: (src: string) => string | null }) {
+export function Markdown({ text, image, project, projects, onOpenFile }: {
+  text: string
+  image?: (src: string) => string | null
+  project?: string | null
+  projects?: ProjectList | null
+  onOpenFile?: (target: DocsTarget) => void
+}) {
   const math = useMath(mayHaveMath(text))
   return (
     <div className="markdown">
       <ReactMarkdown
+        urlTransform={markdownUrlTransform}
         remarkPlugins={math ? [remarkGfm, math.remarkMath] : [remarkGfm]}
         rehypePlugins={math
           ? [[math.rehypeKatex, { strict: false, trust: false, throwOnError: false }], [rehypeHighlight, { detect: false, ignoreMissing: true }]]
           : [[rehypeHighlight, { detect: false, ignoreMissing: true }]]}
         components={{
-          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+          a: ({ node: _node, href = '', children, ...props }) => {
+            const target = onOpenFile ? resolveFileLink(href, projects, project) : null
+            if (target && onOpenFile) {
+              return (
+                <a
+                  {...props}
+                  href={`#/docs`}
+                  title={formatDocsTarget(target)}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    onOpenFile(target)
+                  }}
+                >
+                  {children}
+                </a>
+              )
+            }
+            return <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+          },
           // Documents refer to images beside them; the caller maps those paths to URLs the server can serve.
           ...(image ? { img: ({ node: _node, src, ...props }) => {
             const url = typeof src === 'string' ? image(src) : null
@@ -131,7 +157,7 @@ const AGENT_LABEL: Record<string, string> = {
 type Piece = { key: string; node: React.ReactNode }
 
 /** Blocks in order; consecutive reads become one line, the plan is shown above the composer while live. */
-function pieces(blocks: Block[], live: boolean): Piece[] {
+function pieces(blocks: Block[], live: boolean, fileCtx: { project?: string | null; projects?: ProjectList | null; onOpenFile?: (target: DocsTarget) => void }): Piece[] {
   const out: Piece[] = []
   const last = blocks.length - 1
   for (let index = 0; index < blocks.length; index++) {
@@ -140,7 +166,7 @@ function pieces(blocks: Block[], live: boolean): Piece[] {
     if (block.type === 'plan') {
       out.push({ key: `plan-${index}`, node: <PlanSummary entries={block.entries} /> })
     } else if (block.type === 'text') {
-      if (block.text) out.push({ key: `text-${index}`, node: <Markdown text={block.text} /> })
+      if (block.text) out.push({ key: `text-${index}`, node: <Markdown text={block.text} {...fileCtx} /> })
     } else if (block.type === 'attachment') {
       out.push({ key: `file-${block.id}`, node: <GeneratedFile file={block} /> })
     } else if (block.type === 'user_input') {
@@ -170,13 +196,13 @@ function pieces(blocks: Block[], live: boolean): Piece[] {
         index++
       }
       if (run.length >= 2) {
-        out.push({ key: `reads-${run[0].id}`, node: <ReadGroup blocks={run} /> })
+        out.push({ key: `reads-${run[0].id}`, node: <ReadGroup blocks={run} {...fileCtx} /> })
         index--
       } else if (run.length === 1) {
-        out.push({ key: run[0].id, node: <ToolCard block={run[0]} /> })
+        out.push({ key: run[0].id, node: <ToolCard block={run[0]} {...fileCtx} /> })
         index--
       } else {
-        out.push({ key: block.id, node: <ToolCard block={block} /> })
+        out.push({ key: block.id, node: <ToolCard block={block} {...fileCtx} /> })
       }
     }
   }
@@ -216,7 +242,7 @@ function Attachments({ files }: { files: AttachmentInfo[] }) {
       {file.kind === 'image'
         ? <a href={attachmentUrl(file.id)} target="_blank" rel="noopener noreferrer" title={file.name}
             className="block overflow-hidden rounded-xl border border-border bg-surface">
-            <img src={attachmentUrl(file.id)} alt={file.name} loading="lazy" className="ui-thumb-zoom max-h-48 max-w-[16rem] object-contain" />
+            <img src={attachmentUrl(file.id)} alt={file.name} loading="lazy" className="max-h-48 max-w-[16rem] object-contain" />
           </a>
         : <a href={attachmentUrl(file.id, true)} download={file.name} title={`${file.name} をダウンロード`}
             className="flex max-w-[16rem] items-center gap-2 rounded-xl border border-border bg-surface px-2.5 py-2 text-sm hover:bg-raised">
@@ -231,10 +257,13 @@ function Attachments({ files }: { files: AttachmentInfo[] }) {
   </ul>
 }
 
-export default function MessageView({ message, providers, streaming, onFork, onRetryElsewhere }: {
+export default function MessageView({ message, providers, streaming, project, projects, onOpenFile, onFork, onRetryElsewhere }: {
   message: Message
   providers: Executor[]
   streaming?: { blocks: Block[]; usage: Usage | null }
+  project?: string | null
+  projects?: ProjectList | null
+  onOpenFile?: (target: DocsTarget) => void
   onFork: () => void
   onRetryElsewhere?: () => void
 }) {
@@ -259,7 +288,7 @@ export default function MessageView({ message, providers, streaming, onFork, onR
   const provider = providers.find((item) => item.id === message.provider)
   const modelName = provider?.models.find((item) => item.id === message.model)?.name ?? message.model
   const handover = blocks.find((block) => block.type === 'handover')
-  const parts = pieces(blocks, live)
+  const parts = pieces(blocks, live, { project, projects, onOpenFile })
 
   return (
     <div className="group">

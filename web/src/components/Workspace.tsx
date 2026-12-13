@@ -2,16 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
 import { APPS, AppRail, appFromHash, BottomNav, RAIL_WIDTH, type AppId } from './AppShell'
-import Agenda from './Agenda'
 import AiDrawer from './AiDrawer'
 import ChatView from './ChatView'
 import CommandPalette from './CommandPalette'
 const DocsView = lazy(() => import('./DocsView'))
 import { useBackClose } from '../backClose'
+import type { DocsTarget } from '../fileLinks'
 import SettingsDialog from './SettingsDialog'
-import SharedLogPanel from './SharedLogPanel'
 import Sidebar from './Sidebar'
-import TodayView from './TodayView'
 import { SIDEBAR, useWidth } from '../resize'
 import { useSwipeNavigation } from '../swipe'
 
@@ -77,14 +75,12 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [aiOpen, setAiOpen] = useState(false)
   const [aiContext, setAiContext] = useState<AiContextPack | null>(null)
-  const [docsProject, setDocsProject] = useState<{ name: string; tick: number } | null>(null)
+  const [docsTarget, setDocsTarget] = useState<(DocsTarget & { tick: number }) | null>(null)
   const [app, setApp] = useState<AppId>(() => appFromHash())
-  const [transitionDir, setTransitionDir] = useState<'left' | 'right' | null>(null)
   const docs = app === 'docs'
-  // Once opened, Docs stays mounted behind the other apps so unsaved edits survive switching back and forth
+  // Once opened, Docs stays mounted behind AI so unsaved edits survive switching back and forth
   const [docsOpened, setDocsOpened] = useState(docs)
   useEffect(() => { if (docs) setDocsOpened(true) }, [docs])
-  const [inboxOffline, setInboxOffline] = useState(false)
   const [inbox, setInbox] = useState<Inbox | null>(null)
   // A new conversation started from the capture button gets the keyboard at once
   const [focusNew, setFocusNew] = useState(false)
@@ -142,20 +138,23 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     return () => window.removeEventListener('focus', focus)
   }, [discover])
 
-  // Refresh on return to the tab as well as while the user is working here.
+  const loadInbox = useCallback(async () => {
+    try {
+      const value = await api.inbox()
+      setInbox(value)
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) onSignedOut()
+    }
+  }, [onSignedOut])
+
+  // Poll pending approvals so the badge and sidebar alert stay current even across screens.
   useEffect(() => {
-    let stopped = false
     let pending = false
     const load = async () => {
       if (pending || document.hidden) return
       pending = true
       try {
-        const value = await api.inbox()
-        if (!stopped) { setInbox(value); setInboxOffline(false) }
-      } catch (caught) {
-        if (stopped) return
-        setInboxOffline(true)
-        if (caught instanceof ApiError && caught.status === 401) onSignedOut()
+        await loadInbox()
       } finally {
         pending = false
       }
@@ -163,8 +162,8 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     void load()
     const timer = window.setInterval(load, INBOX_EVERY)
     window.addEventListener('focus', load)
-    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('focus', load) }
-  }, [onSignedOut])
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', load) }
+  }, [loadInbox])
 
   const loadExecutors = useCallback(
     (force = false) => {
@@ -216,12 +215,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   }, [])
 
   const openApp = useCallback((next: AppId) => {
-    setApp((prev) => {
-      const prevIdx = APPS.findIndex((item) => item.id === prev)
-      const nextIdx = APPS.findIndex((item) => item.id === next)
-      if (prevIdx !== nextIdx) setTransitionDir(nextIdx > prevIdx ? 'left' : 'right')
-      return next
-    })
+    setApp(next)
     // Back in the AI app, the conversation that was open is shown again
     window.location.hash = next === 'ai' && selected ? `#/c/${selected}` : APPS.find((item) => item.id === next)!.hash
     setDrawerOpen(false)
@@ -248,7 +242,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
       } else if ((event.metaKey || event.ctrlKey) && event.key === '.') {
         event.preventDefault()
         setAiOpen((v) => !v)
-      } else if (event.altKey && !event.metaKey && !event.ctrlKey && ['1', '2', '3', '4'].includes(event.key)) {
+      } else if (event.altKey && !event.metaKey && !event.ctrlKey && ['1', '2'].includes(event.key)) {
         const targetApp = APPS[Number(event.key) - 1]
         if (targetApp) {
           event.preventDefault()
@@ -265,10 +259,15 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     setAiOpen(true)
   }, [])
 
-  const openDocsProject = useCallback((name: string) => {
-    setDocsProject({ name, tick: Date.now() })
+  const openDocsTarget = useCallback((target: DocsTarget) => {
+    setDocsTarget({ ...target, tick: Date.now() })
+    setDocsOpened(true)
     openApp('docs')
   }, [openApp])
+
+  const openDocsProject = useCallback((name: string) => {
+    openDocsTarget({ project: name })
+  }, [openDocsTarget])
 
   const openCodeProject = useCallback((name: string) => {
     startNew({ temporary: false, mode: 'code', project: name })
@@ -286,7 +285,6 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     onEdgeLeft: app === 'ai' && !drawerOpen ? () => setDrawerOpen(true) : undefined,
     onEdgeRight: !aiOpen ? () => setAiOpen(true) : undefined,
   })
-  const viewAnim = transitionDir === 'left' ? 'ui-enter-left' : transitionDir === 'right' ? 'ui-enter-right' : ''
 
   const openSettings = config?.capabilities?.includes('settings') ? () => { setSettingsOpen(true); setDrawerOpen(false) } : null
 
@@ -296,7 +294,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         <div
           aria-hidden
           style={{ opacity: Math.min(1, 0.35 + swipe.hint.progress * 0.65) }}
-          className={`pointer-events-none fixed top-1/2 z-[75] flex -translate-y-1/2 items-center gap-1 rounded-full border border-border bg-bg/90 px-3 py-1.5 text-xs font-medium text-fg shadow-lg backdrop-blur-md ${
+          className={`pointer-events-none fixed top-1/2 z-[75] flex -translate-y-1/2 items-center gap-1 rounded-full border border-border bg-bg px-3 py-1.5 text-xs font-medium text-fg shadow-lg ${
             swipe.hint.direction === 'right' ? 'left-3' : 'right-3'
           }`}
         >
@@ -305,7 +303,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           {swipe.hint.direction === 'left' && <ChevronRight className="size-3.5 text-accent" />}
         </div>
       )}
-      {error && <div role="alert" className="fixed inset-x-3 top-3 z-[70] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-danger bg-bg/95 p-3 text-sm shadow-lg backdrop-blur-md">
+      {error && <div role="alert" className="fixed inset-x-3 top-3 z-[70] mx-auto flex max-w-xl items-start gap-3 rounded-xl border border-danger bg-bg p-3 text-sm shadow-lg">
         <span className="flex-1 whitespace-pre-wrap">{error}</span>
         <button onClick={closeError} className="shrink-0 text-muted">閉じる</button>
       </div>}
@@ -315,6 +313,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         {app === 'ai' && <Sidebar
           nativeActions={config?.capabilities?.includes('native_session_actions') ?? false}
           conversations={conversations}
+          approvals={inbox?.approvals ?? []}
           projects={projects}
           selected={selected}
           includeHidden={includeHidden}
@@ -333,28 +332,18 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           refreshing={discovering}
           serverUpdateNeeded={!!config && (!config.capabilities || !!config.restart_required)}
           onError={handle}
-          onOpenDocs={null}
-          docsActive={false}
-          onOpenSettings={null}
           onSignOut={() => api.logout().finally(onSignedOut)}
         />}
         {settingsOpen && <SettingsDialog executors={executors} onClose={() => setSettingsOpen(false)} onChanged={settingsChanged}
           onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
-        {app === 'today' && <div key="today" className={`flex min-h-0 min-w-0 flex-1 ${viewAnim}`}>
-          <TodayView inbox={inbox} conversations={conversations} onOpenConversation={select} onCapture={capture} onOpenApp={openApp} offline={inboxOffline}>
-            <Agenda compact onSignedOut={onSignedOut} />
-            <SharedLogPanel projects={projects} />
-          </TodayView>
-        </div>}
-        {app === 'calendar' && <main key="calendar" className={`min-w-0 flex-1 overflow-y-auto ${viewAnim}`}><Agenda onSignedOut={onSignedOut} /></main>}
-        {docsOpened && <div className={docs ? `flex min-w-0 flex-1 ${viewAnim}` : 'hidden'}>
-          <Suspense fallback={<p className="p-4 text-sm text-muted">Docsを読み込み中…</p>}>
-            <DocsView projects={projects} initialProject={docsProject} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile}
+        {docsOpened && <div className={docs ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
+          <Suspense fallback={<p className="p-4 text-sm text-muted">文書を読み込み中…</p>}>
+            <DocsView projects={projects} initialTarget={docsTarget} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile}
               onOpenMenu={openMenu} showMenu={false} sidebarHidden={collapsed} sideWidth={wide() ? RAIL_WIDTH : 0}
               onProjectsChanged={loadProjects} onOpenCode={openCodeProject} onAskAi={openAiWith} onError={handle} />
           </Suspense>
         </div>}
-        <div className={app === 'ai' ? `flex min-w-0 flex-1 ${viewAnim}` : 'hidden'}>
+        <div className={app === 'ai' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
         <ChatView
           key={selected ?? `new-${draft.mode}-${draft.project}-${draft.temporary}`}
           conversationId={selected}
@@ -368,21 +357,21 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           onOpenMenu={openMenu} sidebarHidden={collapsed} sideWidth={sideWidth}
           autoFocus={focusNew && !selected && app === 'ai'}
           onSelect={select}
-          onChanged={refresh}
-          onRunFinished={() => loadExecutors(false)}
+          onChanged={() => { refresh(); void loadInbox() }}
+          onRunFinished={() => { loadExecutors(false); void loadInbox() }}
           onOpenDocs={openDocsProject}
+          onOpenFile={openDocsTarget}
           onAskAi={openAiWith}
           onError={handle}
         />
         </div>
-        <AiDrawer open={aiOpen} onClose={() => setAiOpen(false)} executors={executors} context={aiContext}
-          onOpenConversation={select} onChanged={refresh} onError={handle} />
+        <AiDrawer open={aiOpen} onClose={() => setAiOpen(false)} executors={executors} projects={projects} context={aiContext}
+          onOpenConversation={select} onOpenFile={openDocsTarget} onChanged={refresh} onError={handle} />
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} conversations={conversations} projects={projects}
         onOpenApp={openApp} onOpenConversation={select} onOpenProject={openDocsProject} onOpenSettings={openSettings}
         onToggleAi={() => setAiOpen((v) => !v)} onNewChat={capture} />
-      <BottomNav app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings}
-        onOpenCommand={() => setPaletteOpen(true)} onToggleAi={() => setAiOpen((v) => !v)} onCapture={capture} />
+      <BottomNav app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings} onCapture={capture} />
     </div>
   )
 }

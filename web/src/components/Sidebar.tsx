@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import {
-  ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, FileText, Folder, FolderMinus, GitBranch, KeyRound, LogOut, MoreHorizontal, Pencil,
-  PanelLeftClose, Pin, PinOff, Plus, RefreshCw, Search, Settings, Timer, Trash2, X,
+  ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderMinus, GitBranch, KeyRound, LogOut, MoreHorizontal, Pencil,
+  PanelLeftClose, Pin, PinOff, Plus, RefreshCw, Search, ShieldAlert, Timer, Trash2, X,
 } from 'lucide-react'
-import { api, type Conversation, type Draft, type ProjectList } from '../api'
+import { api, type Conversation, type Draft, type InboxApproval, type ProjectList } from '../api'
 import PasskeyDialog from './PasskeyDialog'
 import { useBackClose } from '../backClose'
 import { Resizer, SIDEBAR, widthVar } from '../resize'
@@ -83,6 +83,7 @@ function countItems(nodes: TreeNode[]): number {
 
 type Props = {
   conversations: Conversation[]
+  approvals?: InboxApproval[]
   projects: ProjectList | null
   selected: string | null
   includeHidden: boolean
@@ -102,9 +103,6 @@ type Props = {
   refreshing: boolean
   serverUpdateNeeded: boolean
   nativeActions: boolean
-  onOpenSettings: (() => void) | null
-  onOpenDocs: (() => void) | null
-  docsActive: boolean
   onError: (error: unknown) => void
   onSignOut: () => void
 }
@@ -244,12 +242,25 @@ export default function Sidebar(props: Props) {
             <PanelLeftClose className="size-4" aria-hidden />
           </button>
         </div>
-        {props.onOpenDocs && <div className="px-3 pb-2">
-          <button onClick={props.onOpenDocs} aria-current={props.docsActive ? 'page' : undefined}
-            className={`flex w-full items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm ${props.docsActive ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
-            <FileText className="size-4" aria-hidden /> Docs（文書の編集）
-          </button>
-        </div>}
+        {props.approvals && props.approvals.length > 0 && (
+          <div className="mx-3 mb-2 rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs" aria-label="判断待ち">
+            <p className="mb-1 flex items-center gap-1.5 font-semibold text-warn">
+              <ShieldAlert className="size-3.5 shrink-0" aria-hidden />判断待ち（{props.approvals.length}件）
+            </p>
+            <div className="space-y-1">
+              {props.approvals.map((item) => (
+                <button
+                  key={item.request_id}
+                  onClick={() => props.onSelect(item.conversation_id)}
+                  className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-bg/70"
+                >
+                  <span className="min-w-0 flex-1 truncate text-fg">{item.conversation_title || '無題の会話'}</span>
+                  <span className="shrink-0 font-medium text-accent">開いて判断</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex items-center gap-2 px-3 pb-2">
           <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2 py-1.5">
             <Search className="size-4 text-muted" aria-hidden />
@@ -271,9 +282,6 @@ export default function Sidebar(props: Props) {
             {props.includeHidden ? '非表示の会話を隠す' : '非表示の会話も表示'}
           </button>
           <span className="flex">
-            {props.onOpenSettings && <button onClick={props.onOpenSettings} className="rounded-lg p-2 text-muted hover:text-fg" aria-label="設定" title="設定">
-              <Settings className="size-4" aria-hidden />
-            </button>}
             <button onClick={() => setPasskeys(true)} className="rounded-lg p-2 text-muted hover:text-fg" aria-label="パスキー" title="パスキー">
               <KeyRound className="size-4" aria-hidden />
             </button>
