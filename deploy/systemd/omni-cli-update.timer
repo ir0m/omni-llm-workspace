@@ -1,0 +1,11 @@
+# Runs omni-cli-update.service once a day (and at the next boot if a run was missed).
+[Unit]
+Description=Update agent CLIs daily
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

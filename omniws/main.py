@@ -19,7 +19,7 @@ from .auth import Auth, OriginCheck, SecurityHeaders, require_user
 from .auth import router as auth_router
 from .config import ROOT, Settings, get_settings
 from .db import make_engine, mark_interrupted, migrate, session_dependency
-from .agents.claude import ClaudeCodeAgent
+from .agents.claude import ClaudeCodeAgent, find_executable as find_claude
 from .agents.agy import AgyAgent
 from .agents.codex import CodexAgent
 from .agents.opencode import OpenCodeAgent
@@ -101,10 +101,11 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
     app.state.web_index = web_dist / "index.html"
     app.state.auth = Auth(settings)
     app.state.registry = registry or Registry(settings)
+    claude_cli = find_claude(settings.omni_claude_cli) if agents is None else None
     app.state.agents = agents if agents is not None else {
         "opencode": OpenCodeAgent(settings, app.state.registry), "codex": CodexAgent(settings),
-        "claude_code": ClaudeCodeAgent(settings, "subscription"), "claude_code_api": ClaudeCodeAgent(settings, "api"),
-        "agy": AgyAgent(settings)}
+        "claude_code": ClaudeCodeAgent(settings, "subscription", claude_cli),
+        "claude_code_api": ClaudeCodeAgent(settings, "api", claude_cli), "agy": AgyAgent(settings)}
     app.state.free_models = {}
     app.state.runs = RunManager()
     app.state.terminals = set()

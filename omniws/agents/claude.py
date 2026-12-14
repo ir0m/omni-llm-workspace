@@ -204,6 +204,19 @@ def parse_usage(text: str, now: float) -> dict[str, dict[str, Any]]:
     return windows
 
 
+def find_executable(choice: str = "auto") -> str | None:
+    """The Claude Code CLI to run, or None for the one bundled with the Agent SDK. "auto" prefers the installed
+    `claude`: it updates itself, so new models appear without upgrading the SDK."""
+    choice = choice.strip()
+    if choice == "bundled":
+        return None
+    if choice and choice != "auto":
+        return str(Path(choice).expanduser())
+    found = shutil.which("claude")
+    local = Path.home() / ".local" / "bin" / "claude"
+    return found or (str(local) if local.exists() else None)
+
+
 class ClaudeCodeAgent:
     label = "Claude Code"
 

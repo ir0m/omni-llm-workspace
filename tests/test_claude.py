@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from omniws.agents.base import Decision, Turn
-from omniws.agents.claude import ClaudeCodeAgent, tool_fields
+from omniws.agents.claude import ClaudeCodeAgent, find_executable, tool_fields
 from omniws.config import Settings
 from omniws.main import create_app
 from omniws.providers.registry import Registry
@@ -43,6 +43,27 @@ def test_which_executors_exist(tmp_path):
     assert not agent(tmp_path).installed()  # the subscription needs OMNI_ALLOW_CLAUDE_SUBSCRIPTION
     assert agent(tmp_path, omni_allow_claude_subscription=True).installed()
     assert not agent(tmp_path, "api").installed() and agent(tmp_path, "api", anthropic_api_key="k").installed()
+
+
+def test_installed_cli_is_preferred_over_the_bundled_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert find_executable("auto") is None  # nothing installed: the SDK's bundled CLI
+    local = tmp_path / ".local" / "bin" / "claude"
+    local.parent.mkdir(parents=True)
+    local.write_text("#!/bin/sh\n")
+    local.chmod(0o755)
+    assert find_executable("auto") == str(local)
+    on_path = tmp_path / "bin" / "claude"
+    on_path.parent.mkdir()
+    on_path.write_text("#!/bin/sh\n")
+    on_path.chmod(0o755)
+    assert find_executable(" auto ") == str(on_path)
+    assert find_executable("bundled") is None
+    assert find_executable("~/my/claude") == str(tmp_path / "my" / "claude")
+    # The chosen CLI runs turns and the usage probe
+    claude = ClaudeCodeAgent(Settings(_env_file=None, omni_data_dir=tmp_path / "data"), "subscription", str(on_path))
+    assert claude.options().cli_path == str(on_path) and claude.cli() == str(on_path)
 
 
 def test_tool_fields(tmp_path):

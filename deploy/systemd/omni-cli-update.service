@@ -1,0 +1,18 @@
+# Updates the agents' CLIs so new models show up in the app. Started daily by omni-cli-update.timer.
+#   cp deploy/systemd/omni-cli-update.* ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now omni-cli-update.timer
+# A CLI that is not installed is skipped. Logs: journalctl --user -u omni-cli-update
+# Running turns keep their CLI; the new version is used from the next one (model lists refresh within 10 minutes).
+[Unit]
+Description=Update agent CLIs (claude, codex, agy)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# "-": one CLI failing does not stop the others
+ExecStart=-/bin/sh -c 'command -v claude >/dev/null && claude update </dev/null'
+ExecStart=-/bin/sh -c 'command -v codex >/dev/null && codex update </dev/null'
+ExecStart=-/bin/sh -c 'command -v agy >/dev/null && agy update </dev/null'
+TimeoutStartSec=15min
+Nice=10

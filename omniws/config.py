@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     # Subscriptions use each official CLI's own login. The app never stores those credentials:
     # Anthropic does not allow third-party apps to collect or intermediate Claude.ai credentials.
     omni_allow_claude_subscription: bool = False
+    # Which Claude Code CLI runs turns: "auto" (the installed `claude`, which updates itself, else the one bundled
+    # with the Agent SDK), "bundled", or a path to an executable
+    omni_claude_cli: str = "auto"
     # OpenCode's free models run on OpenCode's service: code is sent there
     omni_allow_opencode_free: bool = False
     # Antigravity CLI (`agy acp`) with its own Google login. Whether its terms allow use from another app is

@@ -94,7 +94,7 @@
 - Python 3.12 以降と [uv](https://docs.astral.sh/uv/)
 - Node.js 22 以降（画面のビルドに使用）
 - 必要に応じて:
-  - エージェント CLI: [Codex](https://github.com/openai/codex)、[OpenCode](https://opencode.ai/)、Antigravity CLI（`agy`）。Claude Code は同梱の Agent SDK で動作します。
+  - エージェント CLI: [Codex](https://github.com/openai/codex)、[OpenCode](https://opencode.ai/)、Antigravity CLI（`agy`）、Claude Code（`claude`。無ければ Agent SDK 同梱の CLI で動作）。
   - 補助 CLI: `git`、`pdftotext` / `pdftoppm`（PDF 1ページ抽出用）、`typst` / `tectonic`（文書コンパイル用）
   - 各社の API キー、またはローカル LLM サーバー
 
@@ -143,7 +143,7 @@ uv run python -m omniws passkey-link
 資格情報は `.env` に書かず、サーバー側で各 CLI にログインして使います。
 
 - **ChatGPT（Codex）**: `codex login`（設定画面からデバイスコードでのログイン／ログアウトも可）
-- **Claude（Claude Code）**: `claude auth login` を実行し、`.env` で `OMNI_ALLOW_CLAUDE_SUBSCRIPTION=true` を設定。使用率はターン後に `claude -p /usage` から自動更新されます（個人利用・自己責任）。
+- **Claude（Claude Code）**: `claude auth login` を実行し、`.env` で `OMNI_ALLOW_CLAUDE_SUBSCRIPTION=true` を設定。使用率はターン後に `claude -p /usage` から自動更新されます（個人利用・自己責任）。使う CLI は `OMNI_CLAUDE_CLI` で選べます（既定 `auto`: インストール済みの `claude`、無ければ Agent SDK 同梱版。`bundled` で同梱版に固定、またはパスを指定）。
 - **Google（Antigravity CLI）**: 端末で `agy` にログインし、`.env` で `OMNI_ALLOW_AGY=true` を設定。`agy models` からモデル一覧と思考の深さ（effort）を取得し、`agy acp` で Chat/Code を実行、`agy -p /usage` でクォータ使用率と返答ごとのトークン使用量を確認できます（個人利用・自己責任）。
 
 ### 権限の上限
@@ -242,6 +242,18 @@ systemctl --user restart omni-llm-workspace
 ```
 
 ※ Node.js を `~/.local/opt/node-v*/bin` に置いている場合は、ビルド前に `export PATH="$HOME/.local/opt/node-v*/bin:$PATH"` を付けてください。
+
+### CLI の自動更新（新しいモデルを選べるようにする）
+
+モデル一覧は各 CLI（`claude`・`codex`・`agy`）から取得するため、CLI を更新すると新しいモデルが選べるようになります。[deploy/systemd/omni-cli-update.timer](deploy/systemd/omni-cli-update.timer) を有効にすると、毎日 `claude update`・`codex update`・`agy update` を実行します（入っていない CLI は飛ばします）。
+
+```sh
+cp deploy/systemd/omni-cli-update.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now omni-cli-update.timer
+```
+
+Claude Code と agy の更新は次の返答から使われ、モデル一覧には 10 分以内に（画面で一覧を更新すればすぐに）反映されます。Codex は常駐プロセスを使い続けるため、サーバーを再起動してから反映されます。ログは `journalctl --user -u omni-cli-update` で確認できます。
 
 ### バックアップ
 
