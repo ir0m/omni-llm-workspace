@@ -173,6 +173,7 @@ export default function ChatView(props: Props) {
   inputValue.current = input
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const lastBottom = useRef(0)
   const inputRequest = useRef<{ runId: string; id: string; text: string } | null>(null)
   const restored = useRef(new Set<string>())
   const canInput = config?.capabilities?.includes('run_input') ?? false
@@ -233,9 +234,15 @@ export default function ChatView(props: Props) {
     return () => window.removeEventListener('focus', focus)
   }, [conversationId, live, sending, load, onError])
 
+  // Follow changes in scroll range, including replies received while Docs hid this pane.
+  // Rewriting scrollTop on unrelated renders can wake overlay scrollbars.
   useLayoutEffect(() => {
     const element = scroller.current
-    if (element && stick.current) element.scrollTop = element.scrollHeight
+    if (!element) return
+    const bottom = element.scrollHeight - element.clientHeight
+    if (bottom === lastBottom.current) return
+    lastBottom.current = bottom
+    if (stick.current && bottom - element.scrollTop > 1) element.scrollTop = bottom
   })
 
   // The tab title shows what is waiting

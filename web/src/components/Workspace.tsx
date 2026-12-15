@@ -81,7 +81,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   // Once opened, Docs stays mounted behind AI so unsaved edits survive switching back and forth
   const [docsOpened, setDocsOpened] = useState(docs)
   useEffect(() => { if (docs) setDocsOpened(true) }, [docs])
-  const [inbox, setInbox] = useState<Inbox | null>(null)
+  const [approvals, setApprovals] = useState<Inbox['approvals']>([])
   // A new conversation started from the capture button gets the keyboard at once
   const [focusNew, setFocusNew] = useState(false)
   useBackClose(drawerOpen, () => setDrawerOpen(false))
@@ -140,8 +140,9 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
 
   const loadInbox = useCallback(async () => {
     try {
-      const value = await api.inbox()
-      setInbox(value)
+      const { approvals } = await api.inbox()
+      // Keep the whole workspace from rendering again for identical polls.
+      setApprovals((previous) => JSON.stringify(previous) === JSON.stringify(approvals) ? previous : approvals)
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) onSignedOut()
     }
@@ -307,13 +308,13 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         <span className="flex-1 whitespace-pre-wrap">{error}</span>
         <button onClick={closeError} className="shrink-0 text-muted">閉じる</button>
       </div>}
-      <AppRail app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings}
+      <AppRail app={app} onOpen={openApp} waiting={approvals.length} onOpenSettings={openSettings}
         onOpenCommand={() => setPaletteOpen(true)} aiOpen={aiOpen} onToggleAi={() => setAiOpen((v) => !v)} />
       <div className="flex min-h-0 min-w-0 flex-1">
         {app === 'ai' && <Sidebar
           nativeActions={config?.capabilities?.includes('native_session_actions') ?? false}
           conversations={conversations}
-          approvals={inbox?.approvals ?? []}
+          approvals={approvals}
           projects={projects}
           selected={selected}
           includeHidden={includeHidden}
@@ -371,7 +372,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} conversations={conversations} projects={projects}
         onOpenApp={openApp} onOpenConversation={select} onOpenProject={openDocsProject} onOpenSettings={openSettings}
         onToggleAi={() => setAiOpen((v) => !v)} onNewChat={capture} />
-      <BottomNav app={app} onOpen={openApp} waiting={inbox?.approvals.length ?? 0} onOpenSettings={openSettings} onCapture={capture} />
+      <BottomNav app={app} onOpen={openApp} waiting={approvals.length} onOpenSettings={openSettings} onCapture={capture} />
     </div>
   )
 }

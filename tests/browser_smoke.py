@@ -236,6 +236,24 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.get_by_role("button", name="agy のテスト", exact=False).first.click()
     expect(page.get_by_text("ok:gemini-4-neon:xhigh")).to_be_visible()
 
+    # Reading just above the bottom must survive a background inbox update.
+    page.get_by_role("button", name="新しいチャット", exact=True).first.click()
+    shown(page, "実行元").select_option("fake")
+    composer.fill("スクロール確認\n" * 60)
+    page.get_by_role("button", name="送信", exact=True).click()
+    expect(page.get_by_text("こんにちは、世界")).to_be_visible()
+    expect(page.get_by_role("button", name="会話を更新", exact=True)).to_be_enabled()
+    history = page.locator("main > .overflow-y-auto")
+    gap = "el => el.scrollHeight - el.clientHeight - el.scrollTop"
+    assert history.evaluate("el => el.scrollTop > 40") and history.evaluate(gap) == 0
+    history.evaluate("el => el.scrollTop -= 40")
+    page.route("**/api/inbox", lambda route: route.fulfill(json={
+        "approvals": [{"request_id": "probe", "conversation_id": "other", "conversation_title": "別の承認依頼"}],
+        "working": [],
+    }), times=1)
+    expect(page.get_by_role("button", name="別の承認依頼")).to_be_visible(timeout=10000)
+    assert history.evaluate(gap) == 40, "inbox poll moved the conversation"
+
     # ⌘K Command Palette -> jump into Docs for project "app"
     page.keyboard.press("Control+k")
     palette = page.get_by_role("dialog", name="コマンドパレット")
