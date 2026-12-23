@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useBackClose } from '../backClose'
 import { ChevronDown, Download, Folder, FolderOpen, FolderPlus, X } from 'lucide-react'
 import { api, ApiError, type ProjectList } from '../api'
@@ -41,7 +42,7 @@ export default function ProjectPicker({ list, value, onChange, onCreated }: {
   onCreated: (name: string) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState({ left: 0, top: 0 })
+  const [position, setPosition] = useState<React.CSSProperties>({ left: 0, top: 0 })
   const [dialog, setDialog] = useState<'create' | 'clone' | null>(null)
   useBackClose(dialog !== null, () => setDialog(null))
   const button = useRef<HTMLButtonElement>(null)
@@ -49,7 +50,9 @@ export default function ProjectPicker({ list, value, onChange, onCreated }: {
   function toggle() {
     // The menu is fixed to the viewport so a scrolling header row can't clip it
     const rect = button.current?.getBoundingClientRect()
-    if (rect) setPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 296)), top: rect.bottom + 4 })
+    const left = rect ? Math.max(8, Math.min(rect.left, window.innerWidth - 296)) : 8
+    // It opens upward from the lower half of the screen (the message field is at the bottom)
+    if (rect) setPosition(rect.top > window.innerHeight / 2 ? { left, bottom: window.innerHeight - rect.top + 4 } : { left, top: rect.bottom + 4 })
     setOpen((state) => !state)
   }
   const current = list?.projects.find((project) => project.name === value)
@@ -96,7 +99,7 @@ export default function ProjectPicker({ list, value, onChange, onCreated }: {
             {(list?.can_create || list?.can_clone) && <div className="my-1 border-t border-border" />}
             {list?.can_create && (
               <button onClick={() => { setOpen(false); setDialog('create') }} className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-raised">
-                <FolderPlus className="size-4" aria-hidden /> 新しいフォルダ
+                <FolderPlus className="size-4" aria-hidden /> 新しいプロジェクト
               </button>
             )}
             {list?.can_clone && (
@@ -114,7 +117,7 @@ export default function ProjectPicker({ list, value, onChange, onCreated }: {
   )
 }
 
-function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
+export function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
   kind: 'create' | 'clone'
   root: string
   maxDepth: number
@@ -146,12 +149,13 @@ function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
   }
 
   const field = 'mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 outline-none focus:border-accent'
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={kind === 'create' ? '新しいプロジェクト' : 'git clone'}
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <form onSubmit={submit} onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault() }} className="w-full max-w-sm rounded-2xl border border-border bg-bg p-5">
         <div className="flex items-center justify-between">
-          <h2 className="font-semibold">{kind === 'create' ? '新しいフォルダ' : 'git clone'}</h2>
+          <h2 className="font-semibold">{kind === 'create' ? '新しいプロジェクト' : 'git clone'}</h2>
           <button type="button" onClick={onClose} className="rounded p-1 text-muted" aria-label="閉じる"><X className="size-4" aria-hidden /></button>
         </div>
         {kind === 'clone' && (
@@ -165,7 +169,7 @@ function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
           <input autoFocus={kind === 'create'} value={name} onChange={(event) => setName(event.target.value)} className={field}
             placeholder={kind === 'create' ? '例: 仕事/顧客A/app' : '例: 仕事/顧客A/site'} />
         </label>
-        <p className="mt-1 text-xs text-muted">/ で区切ると、フォルダの中に作ります（{maxDepth}階層まで）。途中のフォルダはグループになり、Code では選べません。</p>
+        <p className="mt-1 text-xs text-muted">/ で区切ると、フォルダの中に作ります（{maxDepth}階層まで）。途中のフォルダはグループになり、プロジェクトとしては選べません。</p>
         {kind === 'create' && (
           <div className="mt-3 space-y-1.5 text-sm">
             <label className="flex items-center gap-2"><input type="checkbox" checked={gitInit} onChange={(event) => setGitInit(event.target.checked)} /> git init する</label>
@@ -182,6 +186,7 @@ function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   )
 }

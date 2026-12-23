@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from . import blocks, shared_log
 from .agents import policy
 from .agents.base import Decision, PermissionRequest, Turn
-from .agents.opencode import PROVIDER_IDS
+from .agents.opencode import FREE, PROVIDER_IDS
 from .db import now_ms
 from .engine.graph import StateGraphRunner, StepRecord, WorkflowSnapshot
 from .engine.harness import BudgetExceededError, BudgetTracker, RunBudget, VerifyContract, VerifyResult, git_state_hash, run_verify
@@ -197,11 +197,13 @@ class AppWorkflowRuntime:
 
         agent = self.state.agents.get(target.provider)
         agent_model = target.model
-        if agent is None and mode == "code" and target.provider in PROVIDER_IDS:
+        if agent is None and mode == "code":
+            # The same choice as in a conversation: OpenCode edits files for its free models and for API/local models
             opencode = self.state.agents.get("opencode")
-            if opencode and opencode.installed():
+            allowed = target.provider in PROVIDER_IDS or (target.provider == FREE and settings.omni_allow_opencode_free)
+            if allowed and opencode and opencode.installed():
                 agent = opencode
-                agent_model = f"{target.provider}/{target.model}"
+                agent_model = opencode.model_ref(target.provider, target.model)
 
         content: list[dict[str, Any]] = []
         usage: dict[str, Any] = {}

@@ -92,7 +92,10 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
             verify_command = str(saved["command"])
             verify_timeout = int(saved.get("timeout") or verify_timeout)
 
-    title = body.title.strip() or (body.goal.strip().splitlines()[0] if body.goal.strip() else body.kind)[:100]
+    tasks = [task.strip() for task in body.tasks if task.strip()]
+    asked = body.goal.strip() or (tasks[0] if tasks else body.kind)
+    more = f"（ほか {len(tasks) - 1} 件）" if not body.goal.strip() and len(tasks) > 1 else ""
+    title = body.title.strip() or asked.splitlines()[0][:100] + more
     config: dict[str, Any] = {
         "goal": body.goal.strip(),
         "tasks": [t.strip() for t in body.tasks if t.strip()],

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp, File as FileIcon, FileText, FolderOpen, Menu, Mic, MicOff, Paperclip, RefreshCw, Square, Timer, Wrench, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { ArrowUp, File as FileIcon, Mic, MicOff, Paperclip, RefreshCw, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
 import {
-  api, attachmentsOf, attachmentUrl, textOf, type AiContextPack, type AppConfig, type AttachmentInfo, type ApprovalMode, type Draft, type Executor, type Mode,
-  type McpServer, type PermissionAsk, type ProjectList, type Target,
+  api, attachmentsOf, attachmentUrl, textOf, uploadAttachment, type AiContextPack, type AttachmentInfo, type ApprovalMode, type Draft, type Mode,
+  type McpServer, type PermissionAsk, type Target,
 } from '../api'
 import { useConversation } from '../useConversation'
 import { askToNotify } from '../notify'
@@ -11,13 +12,12 @@ import ContextPanel from './ContextPanel'
 import { dictationUnavailable, LANGUAGES, saveLanguage, savedLanguage, useDictation } from '../dictation'
 import { spaceHoldSettings, useSpaceHold } from '../spaceHold'
 import ExecutorPicker, { firstTarget, startTarget, usable } from './ExecutorPicker'
-import type { DocsTarget } from '../fileLinks'
+import type { Shell } from '../shell'
+import type { Place, Tab } from '../spaces'
 import MessageView from './MessageView'
 import PlanBar from './PlanBar'
 import ProjectPicker from './ProjectPicker'
 import UsageMeter from './UsageMeter'
-import ProjectPanel from './ProjectPanel'
-import { useBackClose } from '../backClose'
 import { attach, sizeLabel } from '../attach'
 
 const LAST_TARGET = 'omni.lastTarget'
@@ -38,64 +38,69 @@ function savedTarget(mode: Mode): Target | null {
   }
 }
 
-// What was typed survives switching conversations, leaving the page and reloads. A new conversation keeps one draft.
+// What was typed survives switching tabs, leaving the page and reloads. `slot` is the conversation, or "new.<tab>" before there is one.
 const INPUT = 'omni.input'
 // Also retain drafts within this page when browser storage is disabled or full.
 const inputs = new Map<string, string>()
+// Settings chosen for a conversation that doesn't exist yet, by tab
+const drafts = new Map<string, Draft>()
+const slotOf = (tab: Tab) => tab.ref ?? `new.${tab.id}`
 
-function readInput(id: string | null): string {
-  const key = `${INPUT}.${id ?? 'new'}`
-  if (inputs.has(key)) return inputs.get(key)!
+function readInput(slot: string): string {
+  if (inputs.has(slot)) return inputs.get(slot)!
   try {
-    return localStorage.getItem(key) ?? ''
+    return localStorage.getItem(`${INPUT}.${slot}`) ?? ''
   } catch {
     return ''
   }
 }
 
-function writeInput(id: string | null, text: string) {
-  const key = `${INPUT}.${id ?? 'new'}`
-  inputs.set(key, text)
+function writeInput(slot: string, text: string) {
+  inputs.set(slot, text)
   try {
-    if (text) localStorage.setItem(key, text)
-    else localStorage.removeItem(key)
+    if (text) localStorage.setItem(`${INPUT}.${slot}`, text)
+    else localStorage.removeItem(`${INPUT}.${slot}`)
   } catch {
     // The in-memory draft remains available until the page is reloaded.
   }
 }
 
+/** A tab was closed: what was typed there for a new conversation goes with it. */
+export function forgetDraft(tab: string) {
+  const slot = `new.${tab}`
+  drafts.delete(tab)
+  pendingFiles.delete(slot)
+  if (readInput(slot)) writeInput(slot, '')
+  inputs.delete(slot)
+}
+
 // Uploaded files waiting to be sent stay with their conversation while this page is open
 type Pending = { key: string; name: string; size: number; preview: string | null; info: AttachmentInfo | null; error: string | null }
 const pendingFiles = new Map<string, AttachmentInfo[]>()
-const pendingKey = (id: string | null) => id ?? 'new'
 const fromInfo = (info: AttachmentInfo): Pending => ({ key: info.id, name: info.name, size: info.size, info, error: null,
   preview: info.kind === 'image' ? attachmentUrl(info.id) : null })
 
 const touch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
 
 type Props = {
-  conversationId: string | null
-  draft: Draft
-  onDraftChange: (draft: Draft) => void
-  executors: Executor[]
-  projects: ProjectList | null
-  config: AppConfig | null
-  onProjectsChanged: () => void
-  onRefreshExecutors: () => void
-  onOpenMenu: () => void
-  /** The sidebar is hidden on wide screens: the menu button shows there too, to bring it back */
-  sidebarHidden?: boolean
-  /** Width of the left sidebar on wide screens (0 when hidden), so the right panel leaves the chat room */
-  sideWidth?: number
-  /** Put the keyboard in the message field when it appears (a new conversation from the capture button) */
-  autoFocus?: boolean
-  onSelect: (id: string | null) => void
-  onChanged: () => void
-  onRunFinished: () => void
-  onOpenDocs?: (project: string) => void
-  onOpenFile?: (target: DocsTarget) => void
-  onAskAi?: (pack: AiContextPack) => void
-  onError: (error: unknown) => void
+  tab: Tab
+  shell: Shell
+  /** Pixels of the pane */
+  width: number
+  visible: boolean
+  /** The focused tab: its state is in the window title */
+  active: boolean
+  /** A part of another view this chat is about; sent with the first message */
+  context: AiContextPack | null
+  onContextUsed: () => void
+  /** Where the pane's header takes buttons of the view */
+  actions: HTMLElement | null
+  onPlace: (place: Place, replace?: boolean) => boolean
+}
+
+const MODE: Record<Mode, { label: string; about: string }> = {
+  chat: { label: 'Chat', about: '質問・相談。ファイルは変更しません' },
+  code: { label: 'Code', about: 'エージェントがプロジェクトのファイルを読み書きします' },
 }
 
 function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
@@ -106,10 +111,11 @@ function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
           key={item}
           role="radio"
           aria-checked={mode === item}
+          title={MODE[item].about}
           onClick={() => onChange(item)}
           className={`rounded-md px-2.5 py-1 ${mode === item ? 'bg-accent text-accent-fg' : 'text-muted hover:text-fg'}`}
         >
-          {item === 'chat' ? 'Chat' : 'Code'}
+          {MODE[item].label}
         </button>
       ))}
     </div>
@@ -117,12 +123,34 @@ function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
 }
 
 export default function ChatView(props: Props) {
-  const { conversationId, executors, onError, onChanged, config } = props
-  const { detail, setDetail, live, reconnecting, revision: panelRevision, load, follow, isActive } = useConversation(conversationId, props)
+  const { tab, shell, visible, active, context, onContextUsed, onPlace } = props
+  const { executors, onError, config, projects, refreshConversations: onChanged } = shell
+  const conversationId = tab.ref
+  const slot = slotOf(tab)
+  const { detail, setDetail, live, reconnecting, load, follow, isActive } = useConversation(conversationId, visible, {
+    onChanged, onError, onMissing: () => onPlace({ kind: 'start', project: tab.project, ref: null }, true),
+    onRunFinished: () => { shell.refreshExecutors(); shell.refreshInbox(); void shell.refreshProjects() },
+  })
+  const [draft, setDraft] = useState<Draft>(() => drafts.get(tab.id)
+    ?? { temporary: false, mode: context?.mode ?? (tab.project ? 'code' : 'chat'), project: tab.project })
+  useEffect(() => { if (!conversationId) drafts.set(tab.id, draft) }, [conversationId, tab.id, draft])
+  // Something new to ask about arrived in this tab
+  const [about, setAbout] = useState(context)
+  if (about !== context) {
+    setAbout(context)
+    if (context && !conversationId) setDraft((current) => ({ ...current, mode: context.mode, project: context.project }))
+  }
+  // The tab knows its project (its name and links in the header, a reload)
+  const known = detail ? detail.project : conversationId ? undefined : draft.project
+  useEffect(() => {
+    if (known !== undefined && known !== tab.project) onPlace({ kind: 'chat', project: known, ref: tab.ref }, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [known])
   const [target, setTarget] = useState<Target | null>(null)
-  const [input, setInput] = useState(() => readInput(conversationId))
+  const [input, setInput] = useState(() => readInput(slot))
   const composer = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (props.autoFocus) composer.current?.focus() }, [props.autoFocus])
+  // A new chat gets the keyboard at once (on touch screens it would open the on-screen keyboard)
+  useEffect(() => { if (active && !conversationId && !touch) composer.current?.focus() }, [active, conversationId])
   const [voiceLanguage, setVoiceLanguage] = useState(savedLanguage)
   const dictation = useDictation({ text: input, language: voiceLanguage, onText: setInput, onError: (message) => onError(new Error(message)) })
   const [voiceBlocked] = useState(dictationUnavailable)
@@ -135,22 +163,21 @@ export default function ChatView(props: Props) {
     onCancel: () => dictation.cancel(),
   })
   const holdHint = !localVoiceBlocked && spaceHoldSettings().enabled
-  useEffect(() => writeInput(conversationId, input), [conversationId, input])
+  useEffect(() => writeInput(slot, input), [slot, input])
   const [sending, setSending] = useState(false)
-  const [pending, setPending] = useState<Pending[]>(() => (pendingFiles.get(pendingKey(conversationId)) ?? []).map(fromInfo))
+  const [pending, setPending] = useState<Pending[]>(() => (pendingFiles.get(slot) ?? []).map(fromInfo))
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const ready = pending.flatMap((item) => item.info ? [item.info] : [])
-    if (ready.length) pendingFiles.set(pendingKey(conversationId), ready)
-    else pendingFiles.delete(pendingKey(conversationId))
-  }, [conversationId, pending])
+    if (ready.length) pendingFiles.set(slot, ready)
+    else pendingFiles.delete(slot)
+  }, [slot, pending])
   // Local previews of photos being uploaded are released when they leave the list or the view
   const previews = useRef(new Set<string>())
   useEffect(() => () => previews.current.forEach((url) => URL.revokeObjectURL(url)), [])
   const ready = pending.flatMap((item) => item.info ? [item.info] : [])
   const uploading = pending.some((item) => !item.info && !item.error)
-  const [panelOpen, setPanelOpen] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServer[]>([])
   useEffect(() => {
     let active = true
@@ -163,8 +190,6 @@ export default function ChatView(props: Props) {
     }).catch(() => { if (active) setMcpServers([]) })
     return () => { active = false }
   }, [config])
-  // Below lg the panel covers the conversation: the back button closes it
-  useBackClose(panelOpen && !window.matchMedia('(min-width: 1024px)').matches, () => setPanelOpen(false))
   const [followup, setFollowup] = useState<{ text: string; files: AttachmentInfo[] } | null>(null)
   // "Continue with another executor" after a usage limit: the message to send again and where to
   const [retry, setRetry] = useState<{ text: string; files: AttachmentInfo[]; target: Target | null } | null>(null)
@@ -178,11 +203,11 @@ export default function ChatView(props: Props) {
   const restored = useRef(new Set<string>())
   const canInput = config?.capabilities?.includes('run_input') ?? false
 
-  const mode: Mode = detail ? detail.mode : props.draft.mode
-  const project = detail ? detail.project : props.draft.project
-  const temporary = detail ? detail.temporary : props.draft.temporary
-  const approval: ApprovalMode = (detail ? detail.approval_mode : props.draft.approval_mode) ?? config?.approval_default ?? 'auto_edit'
-  const planning = !!(detail ? detail.plan_mode : props.draft.plan_mode)
+  const mode: Mode = detail ? detail.mode : draft.mode
+  const project = detail ? detail.project : draft.project
+  const temporary = detail ? detail.temporary : draft.temporary
+  const approval: ApprovalMode = (detail ? detail.approval_mode : draft.approval_mode) ?? config?.approval_default ?? 'auto_edit'
+  const planning = !!(detail ? detail.plan_mode : draft.plan_mode)
 
   // Persist the recovered text before acknowledging it, including when the screen was closed at completion.
   useEffect(() => {
@@ -196,7 +221,7 @@ export default function ChatView(props: Props) {
         restored.current.add(item.id)
         setInput((current) => {
           const next = current ? `${current}\n\n${item.text}` : item.text
-          writeInput(conversationId, next)
+          writeInput(slot, next)
           try { localStorage.setItem(key, '1') } catch { /* storage disabled */ }
           return next
         })
@@ -208,7 +233,7 @@ export default function ChatView(props: Props) {
         } : current)
       }).catch(onError)
     }
-  }, [conversationId, detail?.pending_inputs, onError, sending])
+  }, [conversationId, slot, detail?.pending_inputs, onError, sending])
 
   // Start from the conversation's last choice, else the last choice in this mode, else the first usable one
   useEffect(() => {
@@ -228,13 +253,13 @@ export default function ChatView(props: Props) {
 
   useEffect(() => {
     const focus = () => {
-      if (conversationId && !live && !sending) load(conversationId).catch(onError)
+      if (visible && conversationId && !live && !sending) load(conversationId).catch(onError)
     }
     window.addEventListener('focus', focus)
     return () => window.removeEventListener('focus', focus)
-  }, [conversationId, live, sending, load, onError])
+  }, [visible, conversationId, live, sending, load, onError])
 
-  // Follow changes in scroll range, including replies received while Docs hid this pane.
+  // Follow changes in scroll range, including replies received while this tab was hidden.
   // Rewriting scrollTop on unrelated renders can wake overlay scrollbars.
   useLayoutEffect(() => {
     const element = scroller.current
@@ -245,11 +270,12 @@ export default function ChatView(props: Props) {
     if (stick.current && bottom - element.scrollTop > 1) element.scrollTop = bottom
   })
 
-  // The tab title shows what is waiting
+  // The window title shows what is waiting
   useEffect(() => {
+    if (!active) return
     const base = detail?.title ? `${detail.title} · OmniLLMWorkspace` : 'OmniLLMWorkspace'
     document.title = live?.permissions.length ? `（承認待ち）${base}` : live ? `（応答中）${base}` : base
-  }, [live, detail?.title])
+  }, [active, live, detail?.title])
 
   function chooseTarget(next: Target) {
     setTarget(next)
@@ -259,7 +285,7 @@ export default function ChatView(props: Props) {
   async function change(patch: { mode?: Mode; project?: string; approval_mode?: ApprovalMode; plan_mode?: boolean; clear_allow_rules?: boolean; mcp_off?: string[] }) {
     if (!detail) {
       const { clear_allow_rules: _clear, ...rest } = patch
-      props.onDraftChange({ ...props.draft, ...rest })
+      setDraft((current) => ({ ...current, ...rest }))
       return
     }
     try {
@@ -279,7 +305,7 @@ export default function ChatView(props: Props) {
 
   const executor = executors.find((item) => item.id === target?.provider)
   // MCP tools: Chat with an API or local model. Agents keep their own MCP settings.
-  const mcpOff = (detail ? detail.mcp_off : props.draft.mcp_off) ?? []
+  const mcpOff = (detail ? detail.mcp_off : draft.mcp_off) ?? []
   const mcpShown = mode === 'chat' && executor && !AGENT_IDS.has(executor.id) ? mcpServers : []
   const blocked = detail?.sync_error ? detail.sync_error
     : conversationId && !detail ? '会話を読み込んでいます'
@@ -316,7 +342,8 @@ export default function ChatView(props: Props) {
     })
   }
 
-  const sendText = useCallback(async (text: string, files: AttachmentInfo[] = []) => {
+  const sendText = useCallback(async (typed: string, files: AttachmentInfo[] = []) => {
+    let text = typed
     // Instructions added while an agent works are text only
     if (live) files = []
     if ((!text && !files.length) || !target || sendLock.current || sending || blocked || (live && !canInput)) return
@@ -326,6 +353,11 @@ export default function ChatView(props: Props) {
     if (mode === 'code') askToNotify()
     let id = conversationId
     try {
+      if (!live && context) {
+        text = `${typed}\n\n${context.promptPrefix}`  // the question first: the conversation is named after it
+        const image = await context.imageBlob?.()
+        if (image) files = [...files, await uploadAttachment(image.blob, image.name)]
+      }
       if (live) {
         const previous = inputRequest.current
         const attempt = previous?.runId === live.runId && previous.text === text ? previous
@@ -340,7 +372,7 @@ export default function ChatView(props: Props) {
         return
       }
       if (!id) {
-        id = (await api.create(props.draft)).id
+        id = (await api.create(draft)).id
         onChanged()
       }
       const started = await api.send(id, { text, provider: target.provider, model: target.model, effort: target.effort,
@@ -348,14 +380,16 @@ export default function ChatView(props: Props) {
       const sent = new Set(files.map((file) => file.id))
       setPending((current) => current.filter((item) => !item.info || !sent.has(item.info.id)))
       onChanged()
+      if (context) onContextUsed()
       if (!isActive()) return
-      setInput((current) => (current.trim() === text ? '' : current))
+      setInput((current) => (current.trim() === typed ? '' : current))
       stick.current = true
       if (id !== conversationId) {
-        writeInput(id, inputValue.current.trim() === text ? '' : inputValue.current)
-        writeInput(null, '')  // this view unmounts before its own effect would clear the draft
-        pendingFiles.delete(pendingKey(null))
-        props.onSelect(id)  // this view is replaced by one for the new conversation, which follows the run
+        writeInput(id, inputValue.current.trim() === typed ? '' : inputValue.current)
+        writeInput(slot, '')  // this view unmounts before its own effect would clear the draft
+        pendingFiles.delete(slot)
+        drafts.delete(tab.id)
+        onPlace({ kind: 'chat', project: draft.project, ref: id }, true)  // this view is replaced by one for the new conversation, which follows the run
       } else {
         setDetail((current) =>
           current ? { ...current, messages: [...current.messages, started.user_message, started.assistant_message] } : current,
@@ -368,10 +402,12 @@ export default function ChatView(props: Props) {
           // The conversation already exists even if sending failed. Open it with the draft
           // intact, so retrying cannot create duplicates and later settings changes apply to it.
           writeInput(id, inputValue.current)
-          writeInput(null, '')
-          if (files.length) pendingFiles.set(id, files)  // the view for the new conversation picks them up
-          pendingFiles.delete(pendingKey(null))
-          props.onSelect(id)
+          writeInput(slot, '')
+          const own = files.filter((file) => pending.some((item) => item.info?.id === file.id))
+          if (own.length) pendingFiles.set(id, own)  // the view for the new conversation picks them up
+          pendingFiles.delete(slot)
+          drafts.delete(tab.id)
+          onPlace({ kind: 'chat', project: draft.project, ref: id }, true)
         }
         onError(error)
       }
@@ -379,7 +415,8 @@ export default function ChatView(props: Props) {
       sendLock.current = false
       if (isActive()) setSending(false)
     }
-  }, [target, sending, live, blocked, mode, conversationId, props, follow, onChanged, onError, canInput, load, isActive])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, sending, live, blocked, mode, conversationId, slot, draft, pending, context, onContextUsed, onPlace, follow, onChanged, onError, canInput, load, isActive])
 
   // After "deny with a reason" stopped the turn, the reason becomes the next message
   useEffect(() => {
@@ -415,7 +452,7 @@ export default function ChatView(props: Props) {
     try {
       const copy = await api.fork(conversationId, messageId)
       onChanged()
-      props.onSelect(copy.id)
+      shell.open({ kind: 'chat', project: copy.project, ref: copy.id }, 'tab', tab.id)
     } catch (error) {
       onError(error)
     }
@@ -430,20 +467,19 @@ export default function ChatView(props: Props) {
   const rules = detail?.allow_rules ?? []
 
   const controls = (
-    <fieldset disabled={!!live || sending} className="flex min-w-0 items-center gap-2 disabled:opacity-60">
+    <fieldset disabled={!!live || sending} aria-label="この会話の設定" className="flex min-w-0 flex-wrap items-center gap-1.5 disabled:opacity-60">
       <ModeToggle mode={mode} onChange={changeMode} />
-      {mode === 'code' && (
+      {mode === 'code' && !tab.project && (
         <ProjectPicker
-          list={props.projects}
+          list={projects}
           value={project}
           onChange={(name) => change({ project: name, mode: 'code' })}
           onCreated={(name) => {
-            props.onProjectsChanged()
-            change({ project: name, mode: 'code' })
+            void shell.refreshProjects().then(() => change({ project: name, mode: 'code' }))
           }}
         />
       )}
-      <ExecutorPicker executors={executors} mode={mode} target={target} onChange={chooseTarget} onRefresh={props.onRefreshExecutors} />
+      <ExecutorPicker executors={executors} mode={mode} target={target} onChange={chooseTarget} onRefresh={() => shell.refreshExecutors(true)} />
       {mode === 'code' && (
         <div className="flex shrink-0 items-center gap-1.5">
           <select
@@ -466,13 +502,6 @@ export default function ChatView(props: Props) {
           )}
         </div>
       )}
-      {mode === 'code' && project && props.onOpenDocs && (
-        <button onClick={() => props.onOpenDocs?.(project)}
-          title={`${project} を文書（Docs）で開く`}
-          className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted hover:text-fg">
-          <FileText className="size-3.5" aria-hidden />文書で開く
-        </button>
-      )}
       {mode === 'code' && target?.provider.startsWith('claude_code') && (
         <button onClick={() => change({ plan_mode: !planning })} aria-pressed={planning}
           title={planning ? '計画モード: 調べて計画を提示し、承認するまで編集しません。押すと通常に戻します'
@@ -485,42 +514,20 @@ export default function ChatView(props: Props) {
   )
 
   return (
-    <div className="relative flex min-w-0 flex-1">
-    <main className="flex min-w-0 flex-1 flex-col">
-      <header className="border-b border-border">
-        <div className="flex items-center gap-2 px-3 py-2">
-          <button onClick={props.onOpenMenu} className={`rounded-lg p-1.5 text-muted hover:text-fg ${props.sidebarHidden ? '' : 'md:hidden'}`}
-            aria-label="会話一覧" title={props.sidebarHidden ? 'サイドバーを表示' : undefined}>
-            <Menu className="size-5" aria-hidden />
-          </button>
-          <h1 className="min-w-0 truncate text-sm font-medium">{detail?.title || (mode === 'code' ? '新しいCode' : '新しいチャット')}</h1>
-          {conversationId && <button onClick={() => load(conversationId).catch(onError)} disabled={!!live || sending}
-            className="shrink-0 rounded-lg p-1.5 text-muted hover:text-fg disabled:opacity-40"
-            aria-label="会話を更新" title="会話を更新">
-            <RefreshCw className="size-4" aria-hidden />
-          </button>}
-          {temporary && (
-            <span className="flex shrink-0 items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-xs text-warn" title="アプリには保存します。エージェント側には記録やメモリを残しません">
-              <Timer className="size-3" aria-hidden /> 一時
-            </span>
-          )}
-          <div className={`ml-auto hidden min-w-0 items-center gap-2 ${panelOpen && mode === 'code' && project ? '' : '2xl:flex'}`}>{controls}</div>
-          {mode === 'code' && project && config?.capabilities?.includes('project_files') && <button onClick={() => setPanelOpen((open) => !open)}
-            aria-label="ファイル・差分を開く" title="ファイル・差分" aria-expanded={panelOpen}
-            className={`ml-auto shrink-0 rounded-lg p-2 ${panelOpen ? 'bg-raised text-accent' : 'text-muted hover:text-fg 2xl:ml-0'}`}>
-            <FolderOpen className="size-5" aria-hidden />
-          </button>}
-        </div>
-        <div className={`flex items-center gap-2 overflow-x-auto px-3 pb-2 ${panelOpen && mode === 'code' && project ? '' : '2xl:hidden'}`}>{controls}</div>
-      </header>
-
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {props.actions && createPortal(<>
+        {temporary && <span className="flex shrink-0 items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-xs text-warn" title="アプリには保存します。エージェント側には記録やメモリを残しません">
+          <Timer className="size-3" aria-hidden />一時</span>}
+        {conversationId && <button onClick={() => load(conversationId).catch(onError)} disabled={!!live || sending} aria-label="会話を更新" title="会話を更新"
+          className="shrink-0 rounded-lg p-1.5 text-muted hover:text-fg disabled:opacity-40"><RefreshCw className="size-4" aria-hidden /></button>}
+      </>, props.actions)}
       <div
         ref={scroller}
         onScroll={(event) => {
           const element = event.currentTarget
           stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
         }}
-        className="flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 overflow-y-auto"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6">
           {messages.length === 0 && (
@@ -529,11 +536,17 @@ export default function ChatView(props: Props) {
                 <p>使えるモデルがありません。.env に API キーかローカルLLMの URL を書いて再起動してください。</p>
               ) : (
                 <>
-                  <p className="text-lg text-fg">{mode === 'code' ? (project ? `${project} で何をしますか` : 'プロジェクトを選んでください') : '何でも聞いてください'}</p>
-                  <p className="mt-1 text-sm">実行元とモデルは送るたびに変えられます。</p>
+                  <p className="break-words text-lg text-fg">{mode === 'code' ? (project ? `${project} で何をしますか` : 'プロジェクトを選んでください') : '何でも聞いてください'}</p>
+                  <p className="mt-1 text-sm">「{MODE[mode].label}」: {MODE[mode].about}。</p>
+                  {mode === 'code' && project && config?.capabilities?.includes('workflows') && (
+                    <button onClick={() => shell.open({ kind: 'graph', project, ref: null }, 'tab', tab.id)}
+                      className="mt-4 inline-flex items-center gap-2 rounded-xl border border-border px-3 py-2 text-left text-sm hover:border-accent">
+                      <Workflow className="size-4 shrink-0 text-accent" aria-hidden />計画・レビュー・自動チェックまで任せるならグラフ
+                    </button>
+                  )}
                   {!conversationId && (
-                    <label className="mt-4 inline-flex items-center gap-2 text-sm">
-                      <input type="checkbox" checked={props.draft.temporary} onChange={(event) => props.onDraftChange({ ...props.draft, temporary: event.target.checked })} />
+                    <label className="mt-4 flex items-center justify-center gap-2 text-sm" title="アプリには保存します。エージェント側には記録やメモリを残しません">
+                      <input type="checkbox" checked={draft.temporary} onChange={(event) => setDraft((current) => ({ ...current, temporary: event.target.checked }))} />
                       一時チャットにする
                     </label>
                   )}
@@ -548,8 +561,8 @@ export default function ChatView(props: Props) {
               providers={executors}
               streaming={live && live.messageId === message.id ? live : undefined}
               project={project}
-              projects={props.projects}
-              onOpenFile={props.onOpenFile}
+              projects={projects}
+              onOpenFile={(target) => shell.openFile(target, tab.id)}
               onFork={() => fork(message.id)}
               onRetryElsewhere={index === messages.length - 1 && !live ? () => retryElsewhere(index) : undefined}
             />
@@ -576,7 +589,7 @@ export default function ChatView(props: Props) {
               mode={mode}
               target={retry.target}
               onChange={(next) => setRetry({ ...retry, target: next })}
-              onRefresh={props.onRefreshExecutors}
+              onRefresh={() => shell.refreshExecutors(true)}
             />
             <button
               disabled={!retry.target}
@@ -640,6 +653,14 @@ export default function ChatView(props: Props) {
             event.preventDefault()
             addFiles(event.dataTransfer.files)
           }}>
+          {context && <div className="mb-2 rounded-xl border border-accent/40 bg-accent/5 px-2.5 py-2 text-xs" aria-label="一緒に送る内容">
+            <p className="flex items-center gap-2"><Sparkles className="size-3.5 shrink-0 text-accent" aria-hidden />
+              <span className="min-w-0 flex-1 truncate" title={context.sourceLabel}>{context.summary} を一緒に送ります</span>
+              <button onClick={onContextUsed} aria-label="一緒に送る内容を外す" title="外す" className="shrink-0 rounded p-0.5 text-muted hover:text-fg"><X className="size-3.5" aria-hidden /></button></p>
+            <div className="mt-1.5 flex flex-wrap gap-1">{context.presets.map((preset) => <button key={preset.label} disabled={!target || sending || blocked !== null || !!live}
+              onClick={() => { void sendText(preset.prompt, ready) }}
+              className="rounded-full border border-border bg-bg px-2.5 py-1 hover:border-accent hover:text-accent disabled:opacity-40">{preset.label}</button>)}</div>
+          </div>}
           {hold.recording && dictation.listening && <p role="status" className="mb-1.5 flex items-center gap-2 rounded-lg bg-danger/10 px-2 py-1 text-xs text-danger">
             <Mic className="size-3.5 animate-pulse" aria-hidden />録音中 — スペースを離すと止まります（Esc で取り消し）
           </p>}
@@ -676,7 +697,7 @@ export default function ChatView(props: Props) {
           </button>
           {!voiceBlocked && <select value={voiceLanguage} aria-label="音声入力の言語" title="音声入力の言語"
             onChange={(event) => { setVoiceLanguage(event.target.value); saveLanguage(event.target.value); dictation.restart() }}
-            className={`mb-1.5 w-[4.5rem] shrink-0 rounded-lg border border-border bg-bg px-1 py-0.5 text-xs text-muted ${dictation.listening ? '' : 'hidden sm:block'}`}>
+            className={`mb-1.5 w-[4.5rem] shrink-0 rounded-lg border border-border bg-bg px-1 py-0.5 text-xs text-muted ${dictation.listening ? '' : props.width < 640 ? 'hidden' : ''}`}>
             {LANGUAGES.map((item) => <option key={item.code} value={item.code}>{item.label}</option>)}
           </select>}
           <textarea
@@ -707,7 +728,7 @@ export default function ChatView(props: Props) {
             }}
             rows={Math.min(8, Math.max(1, input.split('\n').length))}
             placeholder={live && canInput ? '作業中の追加指示を入力' : !target ? '実行元とモデルを選んでください'
-              : holdHint && !touch ? 'メッセージを入力（スペース長押しで話す）' : 'メッセージを入力'}
+              : holdHint && !touch && props.width >= 560 ? 'メッセージを入力（スペース長押しで話す）' : 'メッセージを入力'}
             className="max-h-60 min-h-[2.25rem] flex-1 resize-none bg-transparent px-2 py-1.5 outline-none"
           />
           {live && (
@@ -727,11 +748,10 @@ export default function ChatView(props: Props) {
             </button>
           )}
           </div>
+          <div className="mt-1.5 border-t border-border pt-2">{controls}</div>
         </div>
         <UsageMeter executor={executor} />
       </div>
     </main>
-    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} executors={executors} onAskAi={props.onAskAi} onOpenFile={props.onOpenFile} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
-    </div>
   )
 }

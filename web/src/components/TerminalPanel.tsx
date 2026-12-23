@@ -111,7 +111,12 @@ export default function TerminalPanel({ project }: { project: string }) {
       <span role="status" className="ml-auto truncate text-muted">{status}</span>
     </div>
     <p className="px-2 py-1 text-[11px] text-muted">永続セッション: タブを切り替えても実行を維持します。終了するときはタブの × を押してください。</p>
-    <div ref={host} className="min-h-0 flex-1 overflow-hidden bg-[#101014] p-1" />
+    <div className="relative min-h-0 flex-1 bg-[#101014]">
+      <div ref={host} className="h-full overflow-hidden p-1" />
+      {enabled && !sessions.length && <div className="absolute inset-0 flex items-center justify-center">
+        <button onClick={() => void addSession()} className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-accent-fg">
+          <Plus className="size-4" aria-hidden />シェルを始める</button></div>}
+    </div>
     <div className="grid grid-cols-8 gap-1 p-2">
       {([['Ctrl+C', '\x03'], ['Ctrl+D', '\x04'], ['Esc', '\x1b'], ['Tab', '\t'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C']] as const).map(([label, data]) =>
         <button key={label} onClick={() => key(data)} className="min-h-10 rounded border border-border px-1 py-2 text-xs">{label}</button>)}

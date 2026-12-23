@@ -113,6 +113,5 @@ export function Resizer({ label, edge, width, limits, others = 0, onChange, onRe
 
 // Default, narrowest and widest widths of each pane, in pixels
 export const SIDEBAR = { initial: 288, min: 200, max: 560 }
-export const PANEL = { initial: Math.min(576, Math.round(window.innerWidth * 0.4)), min: 300, max: 1400 }
 export const TREE = { initial: 256, min: 180, max: 600 }
 export const PREVIEW = { initial: Math.max(360, Math.round(window.innerWidth * 0.35)), min: 280, max: 1600 }

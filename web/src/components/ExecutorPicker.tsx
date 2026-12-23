@@ -48,7 +48,7 @@ export default function ExecutorPicker({ executors, mode, target, onChange, onRe
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       <select value={executor?.id ?? ''} onChange={(event) => chooseExecutor(event.target.value)} className={`${select} max-w-40`} aria-label="実行元">
         {!executor && <option value="">実行元</option>}
         {KIND_ORDER.map((kind) => {

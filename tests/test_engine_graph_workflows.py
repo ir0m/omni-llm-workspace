@@ -23,9 +23,10 @@ from omniws.engine.graph import (
 )
 from omniws.engine.harness import RunBudget, VerifyContract, VerifyResult
 from omniws.engine.loop import TurnOutcome
-from omniws.engine.presets import ModelTarget, build_preset_graph, parse_evaluator_verdict
+from omniws.engine.presets import PRESET_CATALOG, ModelTarget, build_preset_graph, parse_evaluator_verdict
 from omniws.main import create_app
 from omniws.models import WorkflowRun
+from omniws.workflows import AppWorkflowRuntime
 from omniws.providers.registry import Registry
 
 from .conftest import PASSWORD, FakeProvider, make_settings
@@ -384,3 +385,75 @@ def test_interrupted_workflow_can_resume_and_waiting_can_cancel(tmp_path):
         assert resumed.status_code == 200
         done = _wait_workflow(client, wf2["id"], {"complete", "failed"})
         assert done["status"] == "complete"
+
+
+def test_catalog_graph_matches_the_graph_that_runs():
+    """The picture on the screen comes from the catalog, so it must describe the real nodes and routes."""
+    routes = {
+        "plan-code-review": [
+            ("plan_gate", {"plan_decision": "revise"}), ("plan_gate", {"plan_decision": "approve"}),
+            ("evaluator", {"evaluation": {"verdict": "revise"}, "review_round": 1}),
+            ("evaluator", {"evaluation": {"verdict": "pass"}, "review_round": 1}),
+            ("finish_gate", {"finish_decision": "revise"}),
+        ],
+    }
+    for preset in PRESET_CATALOG:
+        spec = build_preset_graph(preset["kind"], _FakeRuntime())
+        nodes = {node["id"]: node for node in preset["graph"]["nodes"]}
+        assert list(nodes) == list(spec.nodes) and next(iter(nodes)) == spec.entry
+        for node_id, node in nodes.items():
+            assert (node["role"] == "human") == (spec.nodes[node_id].node_type == "human_gate")
+        drawn = {(edge["from"], edge["to"]) for edge in preset["graph"]["edges"]}
+        taken = {(node_id, spec.edges[node_id]({})) for node_id in spec.nodes}
+        taken |= {(node_id, spec.edges[node_id](state)) for node_id, state in routes.get(preset["kind"], [])}
+        assert drawn == {edge for edge in taken if edge[1] != END}
+
+
+def test_coder_models_go_to_opencode_like_in_a_conversation(tmp_path):
+    from types import SimpleNamespace
+
+    from omniws.agents.opencode import OpenCodeAgent
+
+    seen: list[str] = []
+
+    class Recorder:
+        model_ref = staticmethod(OpenCodeAgent.model_ref)
+
+        def installed(self) -> bool:
+            return True
+
+        async def run(self, turn):
+            seen.append(turn.model)
+            yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}
+
+    async def coder(provider: str, model: str, **settings) -> TurnOutcome:
+        config = make_settings(tmp_path, **settings)
+        (config.omni_projects_dir / "app").mkdir(parents=True, exist_ok=True)
+        state = SimpleNamespace(settings=config, agents={"opencode": Recorder()}, registry=Registry(config, {}))
+        return await AppWorkflowRuntime(state).run_turn(
+            project="app", target=ModelTarget(provider, model), prompt="p", mode="code",
+            fresh_session=True, budget=None, metadata={},
+        )
+
+    assert asyncio.run(coder("opencode_free", "opencode/alpha", omni_allow_opencode_free=True)).status == "complete"
+    assert asyncio.run(coder("gemini", "neon")).status == "complete"
+    assert seen == ["opencode/alpha", "google/neon"]
+    # Not allowed in .env: never reaches the agent
+    assert asyncio.run(coder("opencode_free", "opencode/alpha")).status == "error" and len(seen) == 2
+
+
+def test_a_parallel_run_is_named_after_its_tasks(tmp_path):
+    settings = make_settings(tmp_path)
+    _init_git_repo(settings.omni_projects_dir / "app")
+    registry = Registry(settings, {"fake": FakeProvider("fake", chunks=["ok"])})
+    with TestClient(create_app(settings, web_dist=Path("/nonexistent"), registry=registry, agents={})) as client:
+        assert client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200
+
+        def title(tasks: list[str]) -> str:
+            made = client.post("/api/workflows", json={"kind": "parallel-fanout", "project": "app", "tasks": tasks,
+                                                       "coder": {"provider": "fake", "model": "fake-model"}})
+            assert made.status_code < 300, made.text
+            return made.json()["title"]
+
+        assert title(["画面を直す\n詳細", "試験を足す", "説明を書く"]) == "画面を直す（ほか 2 件）"
+        assert title(["画面を直す"]) == "画面を直す"

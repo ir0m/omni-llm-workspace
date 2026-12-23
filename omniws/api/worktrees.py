@@ -135,7 +135,10 @@ async def list_worktrees(name: str, request: Request):
                 conversation = session.get(Conversation, item["conversation_id"])
                 item["conversation"] = conversation_dict(conversation, state.runs) if conversation else None
                 items.append(item)
-            return {"items": items, "can_create": state.settings.omni_allow_project_create and state.settings.omni_allow_shell}
+            # The same limits as making one, so the screen doesn't offer what would fail halfway through a workflow
+            request_ = PermissionRequest("worktree", "execute", "作業フォルダの操作", command="git worktree add", outside_project=True)
+            return {"items": items, "can_create": state.settings.omni_allow_project_create and state.settings.omni_allow_shell
+                    and denied_by_env(request_, state.settings) is None}
     return await operation(read)
 
 

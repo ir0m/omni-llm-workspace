@@ -1,12 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Bot, ChevronRight, Columns2, CopyPlus, Download, Eye, FilePlus, FolderPlus, FolderTree, GitBranch, List, Menu, MoreHorizontal, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Terminal, Trash2, Upload, X } from 'lucide-react'
-import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectList, type ProjectSearchResult } from '../api'
+import { createPortal } from 'react-dom'
+import { ChevronRight, Columns2, CopyPlus, Download, Eye, FilePlus, FolderPlus, FolderTree, List, MoreHorizontal, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Trash2, Upload } from 'lucide-react'
+import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectSearchResult } from '../api'
 import NoteMarkdown from './NoteMarkdown'
-import { Tree } from './ProjectPanel'
+import Tree from './Tree'
 import { extractOutline, type EditorSelection } from './Editor'
 import { emptyInkSvg, isInkNote, renderInkToPng } from './InkNote'
 import { isMarp, type DeckSpec } from '../deckSpec'
-import type { DocsTarget } from '../fileLinks'
+import type { Shell } from '../shell'
+import type { FileJump } from './Pane'
 import { PREVIEW, Resizer, TREE, useWidth, widthVar } from '../resize'
 
 const Editor = lazy(() => import('./Editor'))
@@ -15,17 +17,19 @@ const Presenter = lazy(() => import('./Presenter'))
 const MarpPreview = lazy(() => import('./MarpPreview'))
 const ImageView = lazy(() => import('./ImageView'))
 const InkNote = lazy(() => import('./InkNote'))
-const GitPanel = lazy(() => import('./GitPanel'))
-const ScriptsPanel = lazy(() => import('./ScriptsPanel'))
 
 const SAVED = 'omni.docs'
+// Below this width of the pane the file list and the file take turns, and there is no split preview
+const ROOMY = 896
+// Links to a line are followed once, also when their tab is loaded again
+const followed = new Set<number>()
 type View = 'edit' | 'split' | 'preview'
-type SideTab = 'files' | 'outline' | 'git' | 'scripts'
+type SideTab = 'files' | 'outline'
 type Loaded = { path: string; text: string; hash: string | null; truncated: boolean; serial: number }
 type Other = { path: string; kind: 'image' | 'pdf' | 'binary'; tooLarge: boolean }
 type Form = { kind: 'file' | 'folder' | 'rename' | 'copy'; value: string }
 
-function remembered(): { project?: string; path?: string; showHidden?: boolean } {
+function remembered(): { showHidden?: boolean } {
   try {
     const value = JSON.parse(localStorage.getItem(SAVED) ?? '{}')
     return value && typeof value === 'object' ? value : {}
@@ -70,23 +74,25 @@ function findHeadingLine(text: string, heading: string): number {
   })
 }
 
-export default function DocsView({ projects, initialTarget, canEdit, canCompile, onOpenMenu, showMenu = true, sidebarHidden = false, sideWidth = 0, onProjectsChanged, onOpenCode, onAskAi, onError }: {
-  projects: ProjectList | null
-  initialTarget?: (DocsTarget & { tick: number }) | null
-  canEdit: boolean; canCompile: boolean
-  /** showMenu: the button for the conversation list (not needed where apps have their own switcher) */
-  onOpenMenu: () => void; showMenu?: boolean; sidebarHidden?: boolean; sideWidth?: number
-  onProjectsChanged?: () => void
-  onOpenCode?: (project: string) => void
-  onAskAi?: (pack: AiContextPack) => void
-  onError: (error: unknown) => void
+export default function DocsView({ project, path, jump: target, width, visible, shell, onPath, onMoved, onDirty, onAskAi }: {
+  project: string
+  /** The file of this tab; null shows only the file list */
+  path: string | null
+  jump: FileJump | null
+  width: number
+  visible: boolean
+  shell: Shell
+  /** Show another file in this tab; false when the user kept unsaved edits */
+  onPath: (path: string | null) => boolean
+  onMoved: (from: string, to: string | null) => void
+  onDirty: (dirty: boolean) => void
+  onAskAi: (pack: AiContextPack) => void
 }) {
-  const [project, setProject] = useState<string | null>(() => initialTarget?.project ?? remembered().project ?? null)
-  const [path, setPath] = useState<string | null>(() => (initialTarget ? (initialTarget.path ?? null) : (remembered().path ?? null)))
-  const [tabs, setTabs] = useState<string[]>(() => {
-    const start = initialTarget ? initialTarget.path : remembered().path
-    return start ? [start] : []
-  })
+  const { onError } = shell
+  const canEdit = !!shell.config?.allow_file_edit
+  const canCompile = !!shell.config?.allow_compile
+  const onProjectsChanged = shell.refreshProjects
+  const roomy = width >= ROOMY
   const [showHidden, setShowHidden] = useState(() => remembered().showHidden === true)
   const [sideTab, setSideTab] = useState<SideTab>('files')
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -94,12 +100,20 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   const [loading, setLoading] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
-  const [dirty, setDirty] = useState(false)
+  const [dirty, setDirtyState] = useState(false)
+  // The shell asks before closing or moving a tab with unsaved edits, so it must know at once
+  const setDirty = (value: boolean) => { setDirtyState(value); onDirty(value) }
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState('')
   const [view, setView] = useState<View>('split')
-  const [treeOpen, setTreeOpen] = useState(() => !(initialTarget?.path && !window.matchMedia('(min-width: 1024px)').matches))
+  // With room the list stays beside the file; without, it covers it only while a file is being chosen
+  const [treeBeside, setTreeBeside] = useState(true)
+  const [treeOver, setTreeOver] = useState(path === null)
+  const treeOpen = roomy ? treeBeside : treeOver
+  const setTreeOpen = roomy ? setTreeBeside : setTreeOver
+  // The rest of the window beside this pane
+  const sideWidth = Math.max(0, window.innerWidth - width)
   const tree = useWidth('tree', TREE, sideWidth)
   const previewSize = useWidth('preview', PREVIEW, sideWidth + (treeOpen ? tree.width : 0))
   const [version, setVersion] = useState(0)
@@ -107,11 +121,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   const [query, setQuery] = useState('')
   const [codeSearch, setCodeSearch] = useState<ProjectSearchResult | null>(null)
   const [indexError, setIndexError] = useState<string | null>(null)
-  const [pendingJump, setPendingJump] = useState<PendingJump | null>(() =>
-    initialTarget?.path && (initialTarget.line || initialTarget.heading || initialTarget.page)
-      ? { path: initialTarget.path, line: initialTarget.line, endLine: initialTarget.endLine, heading: initialTarget.heading, page: initialTarget.page, tick: initialTarget.tick }
-      : null,
-  )
+  const [pendingJump, setPendingJump] = useState<PendingJump | null>(null)
   const [pdfJump, setPdfJump] = useState<{ page: number; tick: number } | null>(null)
   const [form, setForm] = useState<Form | null>(null)
   const [folder, setFolder] = useState<string | null>(null)
@@ -125,7 +135,6 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   const [rawInk, setRawInk] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const moreRef = useRef<HTMLDivElement>(null)
-  const lastTargetTick = useRef<number | null>(initialTarget?.tick ?? null)
   const buildSerial = useRef(0)
   const [presenting, setPresenting] = useState<DeckSpec | null>(null)
   const uploadInput = useRef<HTMLInputElement>(null)
@@ -134,45 +143,13 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   const previewTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    if (!initialTarget || initialTarget.tick === lastTargetTick.current) return
-    lastTargetTick.current = initialTarget.tick
-    const sameProject = initialTarget.project === project
-    const samePath = sameProject && !!initialTarget.path && initialTarget.path === path
-    if (!samePath && dirty && !window.confirm('保存していない変更があります。破棄して移動しますか？')) return
-    setForm(null)
-    setFolder(null)
-    if (!sameProject) {
-      setDirty(false)
-      setProject(initialTarget.project)
-      setPath(initialTarget.path ?? null)
-      setTabs(initialTarget.path ? [initialTarget.path] : [])
-      if (!initialTarget.path) setTreeOpen(true)
-    } else if (initialTarget.path) {
-      setTabs((prev) => (prev.includes(initialTarget.path!) ? prev : [...prev.slice(-9), initialTarget.path!]))
-      if (!samePath) {
-        setDirty(false)
-        setPath(initialTarget.path)
-      }
-    }
-    if (initialTarget.path) {
-      if (initialTarget.line || initialTarget.heading || initialTarget.page) {
-        setPendingJump({
-          path: initialTarget.path,
-          line: initialTarget.line,
-          endLine: initialTarget.endLine,
-          heading: initialTarget.heading,
-          page: initialTarget.page,
-          tick: initialTarget.tick,
-        })
-      }
-      if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
-    }
+    if (!target || followed.has(target.tick)) return
+    followed.add(target.tick)
+    setPendingJump({ path: target.path, line: target.line, endLine: target.endLine, heading: target.heading, page: target.page, tick: target.tick })
+    setTreeOver(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialTarget?.tick])
+  }, [target?.tick])
 
-  const names = projects?.projects.map((item) => item.name) ?? []
-  const known = project !== null && names.includes(project)
-  const currentProject = projects?.projects.find((item) => item.name === project)
   const editable = canEdit && !!loaded && !loaded.truncated && loaded.hash !== null
   const listed = (file: { path: string }) => showHidden || !file.path.split('/').some((part) => part.startsWith('.'))
   const searchResults = noteIndex.results.filter(listed)
@@ -181,27 +158,27 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   const outline = useMemo(() => (loaded ? extractOutline(loaded.path, preview) : []), [loaded, preview])
 
   useEffect(() => {
+    if (!visible) return
     let active = true
     const refresh = () => {
-      if (!project || !known) return
+      if (document.hidden) return
       api.notes(project, path ?? '', query).then((data) => {
         if (active) { setNoteIndex(data); setIndexError(null) }
       }).catch((error) => { if (active) setIndexError(error instanceof Error ? error.message : '索引を読み込めません') })
     }
-    setNoteIndex({ notes: [], paths: [], backlinks: [], results: [], truncated: false })
     const timer = window.setTimeout(refresh, query ? 250 : 0)
     const interval = window.setInterval(refresh, 15000)
     return () => { active = false; window.clearTimeout(timer); window.clearInterval(interval) }
-  }, [project, known, path, version, query])
+  }, [project, path, version, query, visible])
 
   useEffect(() => {
-    if (!project || !known || !query.trim()) { setCodeSearch(null); return }
+    if (!query.trim()) { setCodeSearch(null); return }
     let active = true
     const timer = window.setTimeout(() => {
       api.searchProject(project, query, 'all', showHidden).then((res) => { if (active) setCodeSearch(res) }).catch(() => {})
     }, 240)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [project, known, query, showHidden])
+  }, [project, query, showHidden])
 
   useEffect(() => {
     if (!pendingJump) return
@@ -224,13 +201,8 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }, [pendingJump, loaded, other])
 
   useEffect(() => {
-    if (projects && project !== null && !names.includes(project)) { setProject(null); setPath(null); setTabs([]) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects])
-
-  useEffect(() => {
-    try { localStorage.setItem(SAVED, JSON.stringify({ project, path, showHidden })) } catch { /* storage disabled or full */ }
-  }, [project, path, showHidden])
+    try { localStorage.setItem(SAVED, JSON.stringify({ showHidden })) } catch { /* storage disabled or full */ }
+  }, [showHidden])
 
   useEffect(() => {
     if (!dirty) return
@@ -268,10 +240,10 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }, [onError])
 
   useEffect(() => {
-    if (known && path) void load(project!, path)
+    if (path) void load(project, path)
     else { serial.current++; setLoaded(null); setOther(null); setProblem(null); setDirty(false); setLoading(false) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [known, project, path, load])
+  }, [project, path, load])
 
   const compile = useCallback(async (target: string, file: string) => {
     const current = ++buildSerial.current
@@ -294,7 +266,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   useEffect(() => {
     buildSerial.current++
     setBuilt(null); setBuildError(null); setBuilding(false); setLogOpen(false)
-    if (canCompile && project && loaded && isCompiled(loaded.path)) void compile(project, loaded.path)
+    if (canCompile && loaded && isCompiled(loaded.path)) void compile(project, loaded.path)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedKey, canCompile, compile])
 
@@ -313,30 +285,18 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
       }
     }
     setFolder(null)
-    setTabs((prev) => (prev.includes(next) ? prev : [...prev.slice(-9), next]))
     if (next === path) {
       if (line || frag) setPendingJump({ path: next, line, endLine, heading: frag || undefined, tick: Date.now() })
       return
     }
-    if (!leave()) return
+    if (!onPath(next)) return
     setPendingJump(line || frag ? { path: next, line, endLine, heading: frag || undefined, tick: Date.now() } : null)
-    setDirty(false)
-    setPath(next)
     setForm(null)
-    if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
+    setTreeOver(false)
   }
 
-  function closeTab(target: string) {
-    if (target === path && !leave()) return
-    setTabs((prev) => {
-      const next = prev.filter((item) => item !== target)
-      if (target === path) {
-        setDirty(false)
-        setPath(next[next.length - 1] ?? null)
-      }
-      return next
-    })
-  }
+  /** From the lists: with Ctrl/⌘ or the middle button the file opens in a tab of its own. */
+  const choose = (next: string, newTab?: boolean) => { if (newTab) shell.openFile({ project, path: next }); else open(next) }
 
   function changed(value: string) {
     text.current = value
@@ -347,7 +307,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   useEffect(() => () => window.clearTimeout(previewTimer.current), [])
 
   async function save(overwrite = false) {
-    if (!project || !loaded || !editable || saving) return
+    if (!loaded || !editable || saving) return
     const savingSerial = serial.current
     setSaving(true); setProblem(null)
     try {
@@ -364,7 +324,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
       setDirty(text.current !== sent)
       setConflict(false)
       setVersion((value) => value + 1)
-      onProjectsChanged?.()
+      void onProjectsChanged()
       if (canCompile && isCompiled(result.path)) void compile(project, result.path)
     } catch (error) {
       if (savingSerial !== serial.current) return
@@ -377,18 +337,17 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   async function createInkNote() {
-    if (!project || !canEdit || !leave()) return
+    if (!canEdit || !leave()) return
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
     const prefix = folder ? `${folder}/` : folderOf(path ?? '')
     const name = `${prefix}note-${stamp}.ink.svg`
     try {
       await api.saveFile(project, name, emptyInkSvg(), null, true)
       setDirty(false)
-      setPath(name)
-      setTabs((prev) => (prev.includes(name) ? prev : [...prev.slice(-9), name]))
+      onPath(name)
       setVersion((v) => v + 1)
-      onProjectsChanged?.()
-      if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false)
+      void onProjectsChanged()
+      setTreeOver(false)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onError(error)
       else setProblem(error instanceof Error ? error.message : '手書きノートを作成できませんでした')
@@ -396,7 +355,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   async function uploadFiles(fileList: FileList | File[]) {
-    if (!project || !canEdit) return
+    if (!canEdit) return
     const items = Array.from(fileList)
     if (!items.length) return
     setUploading(true); setProblem(null)
@@ -408,7 +367,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
         lastUploaded = res.path
       }
       setVersion((v) => v + 1)
-      onProjectsChanged?.()
+      void onProjectsChanged()
       if (lastUploaded && !dirty) open(lastUploaded)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onError(error)
@@ -419,7 +378,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   async function submitForm() {
-    if (!project || !form) return
+    if (!form) return
     const value = form.value.trim().replace(/^\/+|\/+$/g, '')
     if (!value) return
     try {
@@ -429,25 +388,23 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
         const initial = isInkNote(value) ? emptyInkSvg() : ''
         await api.saveFile(project, value, initial, null, true)
         setDirty(false)
-        setPath(value)
-        setTabs((prev) => (prev.includes(value) ? prev : [...prev.slice(-9), value]))
+        onPath(value)
       } else if (form.kind === 'copy' && path) {
         await api.copyFile(project, path, value)
         open(value)
       } else if (folder) {
         if (dirty && path && inside(path, folder)) { setProblem('改名の前に保存してください'); return }
         await api.moveFile(project, folder, value)
-        if (path && inside(path, folder)) setPath(value + path.slice(folder.length))
+        onMoved(folder, value)
         setFolder(value)
       } else if (path) {
         if (dirty) { setProblem('改名の前に保存してください'); return }
         await api.moveFile(project, path, value)
-        setTabs((prev) => prev.map((t) => (t === path ? value : t)))
-        setPath(value)
+        onMoved(path, value)
       }
       setForm(null)
       setVersion((current) => current + 1)
-      onProjectsChanged?.()
+      void onProjectsChanged()
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onError(error)
       else setProblem(error instanceof Error ? error.message : '操作に失敗しました')
@@ -455,7 +412,6 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   async function remove() {
-    if (!project) return
     try {
       if (folder) {
         const summary = await api.folderSummary(project, folder)
@@ -465,17 +421,17 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
         const unsaved = opened && dirty ? '開いているファイルの保存していない変更も失われます。' : ''
         if (!window.confirm(`フォルダ「${folder}」を削除しますか？${detail}${unsaved}この操作は元に戻せません。`)) return
         await api.deleteFile(project, folder, entries ? entries : undefined)
-        if (opened) { setDirty(false); setPath(null) }
+        if (opened) setDirty(false)
+        onMoved(folder, null)
         setFolder(null)
       } else {
         if (!path || !window.confirm(`${path} を削除しますか？この操作は元に戻せません。`)) return
         await api.deleteFile(project, path)
-        setTabs((prev) => prev.filter((item) => item !== path))
         setDirty(false)
-        setPath(null)
+        onMoved(path, null)
       }
       setVersion((current) => current + 1)
-      onProjectsChanged?.()
+      void onProjectsChanged()
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) onError(error)
       else setProblem(error instanceof Error ? error.message : '削除できませんでした')
@@ -483,7 +439,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   function askAiAboutEditor() {
-    if (!project || !loaded || !onAskAi) return
+    if (!loaded) return
     const { range, text: excerpt } = snippetAround(text.current, selection)
     onAskAi({
       sourceLabel: `${project}/${loaded.path} (${range})`,
@@ -500,7 +456,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   async function askAiAboutPdfPage(pageNum: number) {
-    if (!project || !other || !onAskAi) return
+    if (!other) return
     let extracted = ''
     try {
       const res = await api.pdfPageText(project, other.path, pageNum)
@@ -529,7 +485,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
   }
 
   function askAiAboutInk(svg: string, pageIndex: number) {
-    if (!project || !loaded || !onAskAi) return
+    if (!loaded) return
     onAskAi({
       sourceLabel: `手書きノート: ${loaded.path} (${pageIndex + 1}頁)`,
       project,
@@ -556,10 +512,10 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
     [svg, loaded?.truncated, preview])
   useEffect(() => () => { if (svgUrl) URL.revokeObjectURL(svgUrl) }, [svgUrl])
   const hasPreview = !!loaded && !ink && (isMarkdown(loaded.path) || compiled || svg)
-  const shown: View = hasPreview ? view : 'edit'
+  // Without room for both halves, a split shows the editor
+  const shown: View = !hasPreview ? 'edit' : view === 'split' && !roomy ? 'edit' : view
   const marp = !!loaded && isMarkdown(loaded.path) && isMarp(preview)
-  const deck: DeckSpec | null = !project ? null
-    : other?.kind === 'pdf' && !other.tooLarge ? { project, path: other.path, kind: 'pdf', version }
+  const deck: DeckSpec | null = other?.kind === 'pdf' && !other.tooLarge ? { project, path: other.path, kind: 'pdf', version }
     : compiled && build?.has_pdf ? { project, path: loaded!.path, kind: 'pdf', version: pdfVersion }
     : marp ? { project, path: loaded!.path, kind: 'marp', version }
     : null
@@ -579,28 +535,14 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
 
   const icon = 'rounded-lg p-1.5 text-muted hover:bg-surface hover:text-fg disabled:opacity-40'
   const pathParts = path ? path.split('/') : []
-  const hasOverflow = (known && !!onOpenCode) || (!!project && !!path) || deck?.kind === 'pdf' || (!!loaded && isInkNote(loaded.path))
+  const hasOverflow = !!path || deck?.kind === 'pdf' || (!!loaded && isInkNote(loaded.path))
 
-  return <main className="flex min-w-0 flex-1 flex-col">
+  return <main className="flex min-h-0 min-w-0 flex-1 flex-col">
     <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-      {showMenu && <button onClick={onOpenMenu} className={`rounded-lg p-1.5 text-muted hover:text-fg ${sidebarHidden ? '' : 'md:hidden'}`}
-        aria-label="会話一覧" title={sidebarHidden ? 'サイドバーを表示' : undefined}><Menu className="size-5" aria-hidden /></button>}
       <button onClick={() => setTreeOpen((value) => !value)} aria-pressed={treeOpen} aria-label="ファイル一覧" title="ファイル一覧"
         className={`rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
-      <select value={known ? project! : ''} aria-label="プロジェクト"
-        onChange={(event) => { if (leave()) { setDirty(false); setProject(event.target.value || null); setPath(null); setTabs([]); setFolder(null); setForm(null); setTreeOpen(true) } }}
-        className="min-w-0 max-w-[9rem] rounded-lg border border-border bg-bg px-2 py-1 text-sm sm:max-w-[13rem]">
-        <option value="">プロジェクトを選択</option>
-        {names.map((name) => <option key={name} value={name}>{name}</option>)}
-      </select>
-      {known && onOpenCode && (
-        <button onClick={() => onOpenCode(project!)} title="このプロジェクトでAIのCode会話を開く"
-          className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted hover:bg-surface hover:text-fg md:inline-flex">
-          <Bot className="size-3.5" aria-hidden />Code
-        </button>
-      )}
-      <nav aria-label="パンくず" className="order-last flex min-w-0 basis-full items-center gap-1 overflow-x-auto text-xs text-muted sm:order-none sm:flex-1 sm:basis-0">
-        {known && pathParts.length > 0 ? pathParts.map((part, idx) => {
+      <nav aria-label="パンくず" className={`flex min-w-0 items-center gap-1 overflow-x-auto text-xs text-muted ${width < 560 ? 'order-last basis-full' : 'flex-1 basis-0'}`}>
+        {pathParts.length > 0 ? pathParts.map((part, idx) => {
           const isLast = idx === pathParts.length - 1
           const prefix = pathParts.slice(0, idx + 1).join('/')
           return (
@@ -619,24 +561,24 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
             </span>
           )
         }) : (
-          <span className="truncate text-muted">{known ? 'ファイルを選択してください' : '文書'}</span>
+          <span className="truncate text-muted">ファイルを選択してください</span>
         )}
       </nav>
-      <span className="flex-1 sm:hidden" />
-      {loaded && !ink && onAskAi && (
+      {width < 560 && <span className="flex-1" />}
+      {loaded && !ink && (
         <button onClick={askAiAboutEditor} className="flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
-          title="選択範囲（またはカーソル周辺）だけをAIパネルへ渡す">
-          <Sparkles className="size-3.5" aria-hidden /><span className="hidden sm:inline">AIに聞く</span>
+          title="選択範囲（またはカーソル周辺）だけを新しいチャットへ渡す">
+          <Sparkles className="size-3.5" aria-hidden />{width >= 560 && <span>AIに聞く</span>}
         </button>
       )}
       {deck && <button aria-label="発表" onClick={() => setPresenting(deck)} title={dirty ? '保存済みの内容で発表します' : '発表者ビューを開く'}
         className="flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-sm text-muted hover:text-fg">
-        <Presentation className="size-4" aria-hidden /><span className="hidden sm:inline">発表</span>
+        <Presentation className="size-4" aria-hidden />{width >= 560 && <span>発表</span>}
       </button>}
       {hasPreview && <div className="flex rounded-lg border border-border" role="group" aria-label="表示の切り替え">
         {([['edit', '編集', SquarePen], ['split', '分割', Columns2], ['preview', '表示', Eye]] as const).map(([value, label, Icon]) =>
-          <button key={value} onClick={() => { setView(value); if (!window.matchMedia('(min-width: 1024px)').matches) setTreeOpen(false) }} aria-pressed={view === value} aria-label={label} title={label}
-            className={`p-1.5 ${value === 'split' ? 'hidden lg:block' : ''} ${view === value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
+          <button key={value} onClick={() => { setView(value); setTreeOver(false) }} aria-pressed={shown === value} aria-label={label} title={label}
+            className={`p-1.5 ${value === 'split' && !roomy ? 'hidden' : ''} ${shown === value ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}>
             <Icon className="size-4" aria-hidden />
           </button>)}
       </div>}
@@ -653,13 +595,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
           </button>
           {moreOpen && (
             <div className="absolute right-0 top-full z-30 mt-1.5 min-w-48 rounded-xl border border-border bg-bg p-1 text-xs shadow-xl">
-              {known && onOpenCode && (
-                <button type="button" onClick={() => { setMoreOpen(false); onOpenCode(project!) }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
-                  <Bot className="size-3.5 text-accent" aria-hidden />このプロジェクトでCodeを開く
-                </button>
-              )}
-              {project && path && (
+              {path && (
                 <a href={api.downloadUrl(project, path)} download={path.split('/').pop()} onClick={() => setMoreOpen(false)}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface">
                   <Download className="size-3.5 text-muted" aria-hidden />ファイルをダウンロード
@@ -684,17 +620,6 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
       )}
     </header>
 
-    {tabs.length > 1 && (
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-surface/60 px-2 py-1 text-xs">
-        {tabs.map((tabPath) => (
-          <div key={tabPath} className={`flex shrink-0 items-center rounded-md border ${tabPath === path ? 'border-accent bg-bg text-fg' : 'border-transparent text-muted hover:bg-raised'}`}>
-            <button onClick={() => open(tabPath)} className="max-w-44 truncate px-2 py-0.5" title={tabPath}>{tabPath.split('/').pop()}</button>
-            <button onClick={() => closeTab(tabPath)} aria-label={`${tabPath} を閉じる`} className="pr-1 text-muted hover:text-fg"><X className="size-3" /></button>
-          </div>
-        ))}
-      </div>
-    )}
-
     {!canEdit && <p className="border-b border-border bg-surface px-3 py-1.5 text-xs text-muted">
       閲覧のみです。編集するには .env の OMNI_ALLOW_FILE_EDIT=true と、設定画面の「ファイルの編集」が必要です。
     </p>}
@@ -703,7 +628,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
     </p>}
     {conflict && <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 text-sm">
       <span className="flex-1">このファイルは読み込み後に変更されています（エージェントや別の画面による変更）。</span>
-      <button onClick={() => { if (project && path && window.confirm('編集中の内容を破棄して読み込み直しますか？')) void load(project, path) }}
+      <button onClick={() => { if (path && window.confirm('編集中の内容を破棄して読み込み直しますか？')) void load(project, path) }}
         className="rounded-lg border border-border px-2 py-1">読み込み直す</button>
       <button onClick={() => { if (window.confirm('ファイル側の変更を上書きして保存しますか？')) void save(true) }}
         className="rounded-lg border border-danger px-2 py-1 text-danger">上書き保存</button>
@@ -711,16 +636,14 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
 
     <div className="flex min-h-0 flex-1">
       {treeOpen && <aside aria-label="ファイル一覧" style={widthVar('tree', tree.width)}
-        onDragOver={(e) => { if (canEdit && known) e.preventDefault() }}
-        onDrop={(e) => { if (canEdit && known && e.dataTransfer.files.length) { e.preventDefault(); void uploadFiles(e.dataTransfer.files) } }}
-        className="flex w-full shrink-0 flex-col border-r border-border lg:w-[var(--tree-w)]">
-        {known ? <>
+        onDragOver={(e) => { if (canEdit) e.preventDefault() }}
+        onDrop={(e) => { if (canEdit && e.dataTransfer.files.length) { e.preventDefault(); void uploadFiles(e.dataTransfer.files) } }}
+        className={`flex shrink-0 flex-col border-r border-border ${roomy ? 'w-[var(--tree-w)]' : 'w-full'}`}>
+        <>
           <div className="flex border-b border-border text-[11px]" role="tablist" aria-label="サイドバーの切り替え">
             {([
               ['files', 'ファイル', FolderTree],
               ['outline', '目次', List],
-              ['git', `Git${currentProject?.git?.changes ? `(${currentProject.git.changes})` : ''}`, GitBranch],
-              ['scripts', '実行', Terminal],
             ] as const).map(([key, label, Icon]) => (
               <button key={key} role="tab" aria-selected={sideTab === key} onClick={() => setSideTab(key)}
                 className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1 py-2 ${sideTab === key ? 'border-accent text-accent' : 'border-transparent text-muted hover:text-fg'}`}>
@@ -746,14 +669,6 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
                   ))}
                 </ul>}
             </div>
-          ) : sideTab === 'git' ? (
-            <Suspense fallback={<p className="p-3 text-xs text-muted">読み込み中…</p>}>
-              <GitPanel project={project!} canEdit={canEdit} version={version} onChanged={() => { setVersion((v) => v + 1); onProjectsChanged?.() }} onSelectFile={(p) => open(p)} />
-            </Suspense>
-          ) : sideTab === 'scripts' ? (
-            <Suspense fallback={<p className="p-3 text-xs text-muted">読み込み中…</p>}>
-              <ScriptsPanel project={project!} onAskAi={onAskAi} />
-            </Suspense>
           ) : <>
             <div className="flex flex-wrap items-center gap-0.5 border-b border-border px-1.5 py-1">
               {canEdit && <>
@@ -782,7 +697,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
               {indexError && <p role="alert" className="text-xs text-danger">{indexError}</p>}
               {noteIndex.truncated && <p className="text-xs text-muted">索引の上限に達しました。一部のノートは対象外です。</p>}
               {query.trim() && <ul aria-label="検索結果" className="max-h-48 overflow-auto text-xs">
-                {searchResults.map((item) => <li key={`n:${item.path}`}><button className="w-full rounded p-1 text-left hover:bg-raised" onClick={() => open(item.path)}>
+                {searchResults.map((item) => <li key={`n:${item.path}`}><button className="w-full rounded p-1 text-left hover:bg-raised" onClick={(event) => choose(item.path, event.ctrlKey || event.metaKey)}>
                   <span className="block text-accent">{item.path}</span><span className="block truncate text-muted">{item.snippet}</span>
                 </button></li>)}
                 {codeSearch?.files.filter((p) => !searchResults.some((n) => n.path === p)).map((p) => (
@@ -815,22 +730,22 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
               </div>
             </form>}
             <div className="min-h-0 flex-1 overflow-y-auto py-1">
-              <Tree project={project!} path="" depth={0} version={version} selected={folder ?? path} onSelect={(p) => open(p)} onFolder={setFolder} showHidden={showHidden} />
+              <Tree project={project} path="" depth={0} version={version} selected={folder ?? path} onSelect={choose} onFolder={setFolder} showHidden={showHidden} />
             </div>
           </>}
-        </> : <p className="p-4 text-sm text-muted">{projects ? 'プロジェクトを選択してください' : '読み込み中…'}</p>}
+        </>
       </aside>}
 
-      {treeOpen && <Resizer label="ファイル一覧の幅" edge="right" width={tree.width} limits={TREE} others={sideWidth}
-        onChange={tree.setWidth} onReset={tree.reset} className="hidden lg:block" />}
-      <div className={`min-h-0 min-w-0 flex-1 ${treeOpen ? 'hidden lg:flex' : 'flex'}`}>
+      {treeOpen && roomy && <Resizer label="ファイル一覧の幅" edge="right" width={tree.width} limits={TREE} others={sideWidth}
+        onChange={tree.setWidth} onReset={tree.reset} />}
+      <div className={`min-h-0 min-w-0 flex-1 ${treeOpen && !roomy ? 'hidden' : 'flex'}`}>
         {!path && <p className="p-4 text-sm text-muted">ファイルを選択すると、ここで編集できます</p>}
         {path && loading && !loaded && <p className="p-4 text-sm text-muted">読み込み中…</p>}
         {other && (other.kind === 'image' && !other.tooLarge
-          ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><ImageView src={api.imageUrl(project!, other.path, version)} name={other.path} /></Suspense>
+          ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><ImageView src={api.imageUrl(project, other.path, version)} name={other.path} /></Suspense>
           : other.kind === 'pdf' && !other.tooLarge
           ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
-              <PdfView url={api.pdfUrl(project!, other.path, version)} project={project!} path={other.path} canEdit={canEdit}
+              <PdfView url={api.pdfUrl(project, other.path, version)} project={project} path={other.path} canEdit={canEdit}
                 initialPage={pdfJump} onAskAi={(p) => void askAiAboutPdfPage(p)} />
             </Suspense>
           : <p className="p-4 text-sm text-muted">{other.kind === 'image' ? '画像は32 MiBまで表示できます' : other.kind === 'pdf' ? 'PDFは64 MiBまで表示できます' : 'この形式は表示・編集できません'}</p>)}
@@ -849,11 +764,11 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
             </Suspense>
           </div>
           {hasPreview && shown === 'split' && <Resizer label="プレビューの幅" edge="left" width={previewSize.width} limits={PREVIEW}
-            others={sideWidth + (treeOpen ? tree.width : 0)} onChange={previewSize.setWidth} onReset={previewSize.reset} className="hidden lg:block" />}
+            others={sideWidth + (treeOpen ? tree.width : 0)} onChange={previewSize.setWidth} onReset={previewSize.reset} />}
           {hasPreview && <div aria-label="プレビュー" tabIndex={0} style={widthVar('preview', previewSize.width)}
-            className={`min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-border lg:border-l ${compiled ? 'bg-surface' : svg ? '' : 'p-4'} ${shown === 'edit' ? 'hidden' : shown === 'split' ? 'hidden lg:flex lg:w-[var(--preview-w)] lg:flex-none' : 'flex'}`}>
+            className={`min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-border ${roomy && shown === 'split' ? 'border-l' : ''} ${compiled ? 'bg-surface' : svg ? '' : 'p-4'} ${shown === 'edit' ? 'hidden' : shown === 'split' ? 'flex w-[var(--preview-w)] flex-none' : 'flex'}`}>
             {svg ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
-              <ImageView src={loaded.truncated ? api.imageUrl(project!, loaded.path, version) : svgUrl ?? ''} name={loaded.path} vector openable={loaded.truncated} />
+              <ImageView src={loaded.truncated ? api.imageUrl(project, loaded.path, version) : svgUrl ?? ''} name={loaded.path} vector openable={loaded.truncated} />
             </Suspense> : compiled ? <>
               <div className="sticky top-0 z-10 border-b border-border bg-bg text-sm">
                 <div className="flex items-center gap-2 px-3 py-1.5">
@@ -863,7 +778,7 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
                     {dirty && !building && '　未保存の変更は含まれません'}
                   </span>
                   {build && <button onClick={() => setLogOpen((value) => !value)} aria-expanded={logOpen} className="shrink-0 rounded-lg border border-border px-2 py-0.5 text-xs">ログ</button>}
-                  <button onClick={() => void compile(project!, loaded.path)} disabled={building} className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-0.5 text-xs disabled:opacity-40">
+                  <button onClick={() => void compile(project, loaded.path)} disabled={building} className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-0.5 text-xs disabled:opacity-40">
                     <Play className="size-3" aria-hidden />再コンパイル
                   </button>
                 </div>
@@ -883,17 +798,17 @@ export default function DocsView({ projects, initialTarget, canEdit, canCompile,
                 {logOpen && build && <pre className="max-h-60 overflow-auto border-t border-border p-2 font-mono text-[11px] leading-4">{build.log || '（出力なし）'}</pre>}
               </div>
               {build?.has_pdf && <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
-                <PdfView url={api.pdfUrl(project!, loaded.path, pdfVersion)} />
+                <PdfView url={api.pdfUrl(project, loaded.path, pdfVersion)} />
               </Suspense>}
-            </> : marp ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><MarpPreview text={preview} project={project!} path={loaded.path} /></Suspense>
+            </> : marp ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><MarpPreview text={preview} project={project} path={loaded.path} /></Suspense>
             : <div className="mx-auto w-full max-w-3xl">
-              <NoteMarkdown text={preview} project={project!} path={loaded.path} index={noteIndex} version={version}
+              <NoteMarkdown text={preview} project={project} path={loaded.path} index={noteIndex} version={version}
                 onOpen={open} onSearch={(value) => { setQuery(value); setTreeOpen(true) }} />
             </div>}
           </div>}
         </>}
       </div>
     </div>
-    {presenting && <Suspense fallback={null}><Presenter spec={presenting} onClose={() => setPresenting(null)} /></Suspense>}
+    {presenting && createPortal(<Suspense fallback={null}><Presenter spec={presenting} onClose={() => setPresenting(null)} /></Suspense>, document.body)}
   </main>
 }

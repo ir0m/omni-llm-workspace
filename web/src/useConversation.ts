@@ -5,11 +5,14 @@ import { notify } from './notify'
 
 type Live = { runId: string; messageId: string; blocks: Block[]; usage: Usage | null; permissions: PermissionAsk[] }
 
-/** Own the event stream and discard replies from loads that belong to a closed or superseded view. */
-export function useConversation(id: string | null, callbacks: {
+/**
+ * Own the event stream and discard replies from loads that belong to a closed or superseded view.
+ * A hidden view keeps its content but not its stream (browsers allow six per server); shown again, it catches up.
+ */
+export function useConversation(id: string | null, visible: boolean, callbacks: {
   onChanged: () => void
   onRunFinished: () => void
-  onSelect: (id: string | null) => void
+  onMissing: () => void
   onError: (error: unknown) => void
 }) {
   const [detail, setDetail] = useState<ConversationDetail | null>(null)
@@ -20,6 +23,8 @@ export function useConversation(id: string | null, callbacks: {
   const generation = useRef(0)
   const mounted = useRef(false)
   const latestLoad = useRef(0)
+  const shown = useRef(visible)
+  shown.current = visible
   const latest = useRef(callbacks)
   latest.current = callbacks
 
@@ -33,7 +38,7 @@ export function useConversation(id: string | null, callbacks: {
   }, [])
 
   const follow = useCallback(function followRun(runId: string, messageId: string) {
-    if (!mounted.current) return
+    if (!mounted.current || !shown.current) return
     source.current?.close()
     setLive({ runId, messageId, blocks: [], usage: null, permissions: [] })
     setReconnecting(false)
@@ -103,25 +108,31 @@ export function useConversation(id: string | null, callbacks: {
 
   useEffect(() => {
     mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (!visible) return
     const epoch = ++generation.current
     if (id) {
       load(id).then((data) => {
         if (!mounted.current || generation.current !== epoch) return
         const streaming = data.messages.findLast((message) => message.status === 'streaming')
         if (data.active_run && streaming) follow(data.active_run, streaming.id)
+        else setLive(null)  // it finished while this view was hidden
       }).catch((error) => {
         if (!mounted.current || generation.current !== epoch) return
-        if (error instanceof ApiError && error.status === 404) latest.current.onSelect(null)
+        if (error instanceof ApiError && error.status === 404) latest.current.onMissing()
         latest.current.onError(error)
       })
     }
     return () => {
-      mounted.current = false
       generation.current += 1
       source.current?.close()
       source.current = null
+      setReconnecting(false)
     }
-  }, [id, follow, load])
+  }, [id, visible, follow, load])
 
   return { detail, setDetail, live, reconnecting, revision, load, follow, isActive }
 }

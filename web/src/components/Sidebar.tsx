@@ -1,424 +1,236 @@
+/** The user's spaces and their tabs (vertical, like Arc): the only place that lists what is open. */
 import { useState } from 'react'
-import {
-  ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderMinus, GitBranch, KeyRound, LogOut, MoreHorizontal, Pencil,
-  PanelLeftClose, Pin, PinOff, Plus, RefreshCw, Search, ShieldAlert, Timer, Trash2, X,
-} from 'lucide-react'
-import { api, type Conversation, type Draft, type InboxApproval, type ProjectList } from '../api'
-import PasskeyDialog from './PasskeyDialog'
-import { useBackClose } from '../backClose'
+import { ArrowDown, ArrowUp, Check, Columns2, KeyRound, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plus, Rows2, Search, Settings, ShieldAlert, Trash2, X } from 'lucide-react'
+import type { InboxApproval } from '../api'
+import { COLORS, type Space, type State, type Tab } from '../spaces'
 import { Resizer, SIDEBAR, widthVar } from '../resize'
+import { below, copyOf, KIND, Menu, MenuItem, MenuLine, shortName, type Point } from './ui'
 
-const COLLAPSED = 'omni.collapsedGroups'
-
-type Group = {
-  key: string
-  label: string
-  items: Conversation[]
-  project?: string
-  detail?: string
-  missing?: boolean
+export const DOT: Record<string, string> = {
+  indigo: 'bg-indigo-500', sky: 'bg-sky-500', emerald: 'bg-emerald-500', amber: 'bg-amber-500', rose: 'bg-rose-500', violet: 'bg-violet-500',
 }
+const COLOR_NAME: Record<string, string> = { indigo: '藍', sky: '水色', emerald: '緑', amber: '黄', rose: '赤', violet: '紫' }
+export const TAB_DRAG = 'application/x-omni-tab'
 
-function loadCollapsed(): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(COLLAPSED) ?? '[]'))
-  } catch {
-    return new Set()
-  }
-}
-
-/** 📌 pinned first, then chats without a project, then one group per project (most recently active first). */
-function groupConversations(conversations: Conversation[], projects: ProjectList | null): Group[] {
-  const groups: Group[] = [
-    { key: 'pinned', label: '📌 ピン留め', items: conversations.filter((item) => item.pinned) },
-    { key: 'chat', label: 'チャット', items: conversations.filter((item) => !item.pinned && !item.project) },
-  ]
-  const known = new Map((projects?.projects ?? []).map((project) => [project.name, project]))
-  const names = new Set([...known.keys(), ...conversations.map((item) => item.project).filter((name): name is string => !!name)])
-  const latest = (name: string) => Math.max(0, ...conversations.filter((item) => item.project === name).map((item) => item.updated_at))
-  const ordered = [...names].sort((a, b) => latest(b) - latest(a) || a.localeCompare(b))
-  for (const name of ordered) {
-    const git = known.get(name)?.git
-    groups.push({
-      key: `project:${name}`,
-      label: name,
-      project: name,
-      missing: !known.has(name),
-      detail: !known.has(name) ? 'フォルダなし' : git ? `${git.branch ?? '—'}${git.changes ? ` · 変更${git.changes}` : ''}` : 'gitなし',
-      items: conversations.filter((item) => !item.pinned && item.project === name),
-    })
-  }
-  return groups
-}
-
-/** Nested projects ("work/client/app") sit in collapsible folders, in the order of their most recent activity. */
-type FolderNode = { path: string; name: string; children: TreeNode[] }
-type TreeNode = { kind: 'section'; group: Group } | { kind: 'folder'; folder: FolderNode }
-
-function buildTree(groups: Group[]): TreeNode[] {
-  const root: TreeNode[] = []
-  const folders = new Map<string, FolderNode>()
-  for (const group of groups) {
-    const parts = group.project ? group.project.split('/') : []
-    let level = root
-    let path = ''
-    for (const part of parts.slice(0, -1)) {
-      path = path ? `${path}/${part}` : part
-      let folder = folders.get(path)
-      if (!folder) {
-        folder = { path, name: part, children: [] }
-        folders.set(path, folder)
-        level.push({ kind: 'folder', folder })
-      }
-      level = folder.children
-    }
-    level.push({ kind: 'section', group })
-  }
-  return root
-}
-
-function countItems(nodes: TreeNode[]): number {
-  return nodes.reduce((sum, node) => sum + (node.kind === 'section' ? node.group.items.length : countItems(node.folder.children)), 0)
+export type TabActions = {
+  show: (id: string) => void
+  close: (id: string) => void
+  closeOthers: (id: string) => void
+  split: (id: string, side: 'right' | 'bottom') => void
+  move: (id: string, space: string, before?: string) => void
+  drag: (id: string | null) => void
+  rename: (id: string, name: string) => void
 }
 
 type Props = {
-  conversations: Conversation[]
-  approvals?: InboxApproval[]
-  projects: ProjectList | null
-  selected: string | null
-  includeHidden: boolean
+  state: State
+  shown: string[]
+  focus: string
+  titles: (tab: Tab) => string
+  busy: (tab: Tab) => 'waiting' | 'running' | null
+  unsaved: Set<string>
+  approvals: InboxApproval[]
+  actions: TabActions
+  wide: boolean
   open: boolean
   onClose: () => void
-  /** Wide screens: the sidebar is hidden, and onCollapse hides it */
   collapsed: boolean
   onCollapse: () => void
   width: number
   onWidth: (width: number) => void
   onResetWidth: () => void
-  onToggleHidden: () => void
-  onSelect: (id: string | null) => void
-  onSelectApproval?: (item: InboxApproval) => void
-  onNew: (draft: Draft) => void
-  onChanged: () => void
-  onRefresh: () => void
-  refreshing: boolean
-  serverUpdateNeeded: boolean
-  nativeActions: boolean
-  onError: (error: unknown) => void
+  dragged: string | null
+  notice: string | null
+  onSearch: () => void
+  onNewTab: () => void
+  onApproval: (item: InboxApproval) => void
+  onSpace: (id: string) => void
+  onAddSpace: () => string
+  onEditSpace: (id: string, patch: { name?: string; color?: string }) => void
+  onRemoveSpace: (id: string) => void
+  onSettings: (() => void) | null
+  onPasskeys: () => void
   onSignOut: () => void
 }
 
 export default function Sidebar(props: Props) {
-  const { selected, open, onClose } = props
-  const [query, setQuery] = useState('')
-  const [dragging, setDragging] = useState<{ id: string; group: string } | null>(null)
-  const [collapsed, setCollapsed] = useState(loadCollapsed)
-  const [passkeys, setPasskeys] = useState(false)
-  useBackClose(passkeys, () => setPasskeys(false))
-  const search = query.trim().toLowerCase()
-  const shown = props.conversations.filter((item) => item.title.toLowerCase().includes(search))
-  const groups = groupConversations(shown, props.projects).filter((group) =>
-    search ? group.items.length > 0 : group.key !== 'pinned' || group.items.length > 0)
+  const { state, wide, actions } = props
+  const space = state.spaces.find((item) => item.id === state.current)!
+  const [spaceMenu, setSpaceMenu] = useState<Point | null>(null)
+  const [appMenu, setAppMenu] = useState<Point | null>(null)
+  const [naming, setNaming] = useState<string | null>(null)
+  const [name, setName] = useState('')
+  const [dropDot, setDropDot] = useState<string | null>(null)
+  // A space for one project needs its name only once; mixed ones show it on every tab
+  const mixed = new Set(space.tabs.map((tab) => tab.project).filter(Boolean)).size > 1
+  const hidden = wide ? props.collapsed : !props.open
 
-  function toggle(key: string) {
-    const next = new Set(collapsed)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    setCollapsed(next)
-    try { localStorage.setItem(COLLAPSED, JSON.stringify([...next])) } catch { /* storage disabled or full */ }
+  const rename = (item: Space) => { setSpaceMenu(null); setName(item.name); setNaming(item.id) }
+  const named = () => {
+    if (naming && name.trim()) props.onEditSpace(naming, { name: name.trim().slice(0, 60) })
+    setNaming(null)
   }
 
-  function move(group: Group, id: string, to: number) {
-    const order = group.items.map((item) => item.id).filter((item) => item !== id)
-    order.splice(Math.max(0, Math.min(order.length, to)), 0, id)
-    api.reorder(order).then(props.onChanged).catch(props.onError)
-  }
+  return <>
+    {!wide && props.open && <div className="fixed inset-0 z-30 bg-black/40" onClick={props.onClose} aria-hidden />}
+    <aside aria-label="スペースとタブ" inert={hidden} style={widthVar('sidebar', props.width)}
+      className={wide ? `relative flex w-[var(--sidebar-w)] shrink-0 flex-col border-r border-border bg-surface ${props.collapsed ? 'hidden' : ''}`
+        : `fixed inset-y-0 left-0 z-40 flex w-[19rem] max-w-[85vw] flex-col border-r border-border bg-surface pt-[env(safe-area-inset-top)] transition-transform ${props.open ? '' : '-translate-x-full'}`}>
+      <div className="flex items-center gap-1.5 p-2.5 pb-1.5">
+        <button onClick={props.onSearch} aria-label="検索・移動" className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-2 text-left text-sm text-muted hover:text-fg">
+          <Search className="size-4 shrink-0" aria-hidden /><span className="flex-1 truncate">検索・移動</span><kbd className="hidden font-sans text-xs md:inline">Ctrl K</kbd>
+        </button>
+        <button onClick={wide ? props.onCollapse : props.onClose} aria-label={wide ? 'サイドバーを隠す' : 'サイドバーを閉じる'} title={wide ? 'サイドバーを隠す' : undefined}
+          className="shrink-0 rounded-lg p-2 text-muted hover:text-fg">{wide ? <PanelLeftClose className="size-4" aria-hidden /> : <X className="size-4" aria-hidden />}</button>
+      </div>
 
-  function renderSection(group: Group, depth: number) {
-    const isCollapsed = !search && collapsed.has(group.key)
-    return (
-      <section key={group.key} className="mb-1">
-        <div className="group/header flex items-center rounded-lg pr-1 text-xs text-muted hover:bg-raised/40">
-          <button onClick={() => toggle(group.key)} className="flex min-w-0 flex-1 items-center gap-1 px-1.5 py-1.5 text-left">
-            {isCollapsed ? <ChevronRight className="size-3.5 shrink-0" aria-hidden /> : <ChevronDown className="size-3.5 shrink-0" aria-hidden />}
-            <span title={group.project ?? undefined} className={`truncate font-medium ${group.missing ? 'line-through' : 'text-fg/80'}`}>
-              {depth > 0 && group.project ? group.project.split('/').pop() : group.label}
-            </span>
-            {group.detail && <span className="shrink-0 truncate">· {group.detail}</span>}
-            <span className="ml-auto shrink-0 pl-1">{group.items.length}</span>
-          </button>
-          {group.key !== 'pinned' && !group.missing && (
-            <button
-              onClick={() => props.onNew(group.project
-                ? { temporary: false, mode: 'code', project: group.project }
-                : { temporary: false, mode: 'chat', project: null })}
-              className="rounded p-1 hover:text-fg"
-              title={group.project ? `${group.project} で新しいCode` : '新しいチャット'}
-              aria-label={group.project ? `${group.project} で新しいCode` : '新しいチャット'}
-            >
-              <Plus className="size-3.5" aria-hidden />
-            </button>
-          )}
-        </div>
-        {!isCollapsed && group.items.map((item, index) => (
-          <Item
-            key={item.id}
-            item={item}
-            nativeActions={props.nativeActions}
-            active={item.id === selected}
-            showProject={group.key === 'pinned'}
-            onSelect={() => props.onSelect(item.id)}
-            draggable={!search}
-            onDragStart={() => setDragging({ id: item.id, group: group.key })}
-            onDrop={() => {
-              if (dragging && dragging.group === group.key && dragging.id !== item.id) move(group, dragging.id, index)
-              setDragging(null)
-            }}
-            onMove={(delta) => move(group, item.id, index + delta)}
-            onChanged={props.onChanged}
-            onError={props.onError}
-            onForked={(id) => {
-              props.onChanged()
-              props.onSelect(id)
-            }}
-            onDeleted={() => {
-              props.onChanged()
-              if (item.id === selected) props.onSelect(null)
-            }}
-          />
-        ))}
-      </section>
-    )
-  }
+      {props.notice && <p role="status" className="mx-2.5 mb-1.5 rounded-lg border border-border p-2 text-xs text-muted">{props.notice}</p>}
+      {props.approvals.length > 0 && <section aria-label="判断待ち" className="mx-2.5 my-1.5 rounded-lg border border-warn/40 bg-warn/10 p-1.5 text-xs">
+        <p className="mb-0.5 flex items-center gap-1.5 px-1 font-semibold text-warn"><ShieldAlert className="size-3.5 shrink-0" aria-hidden />判断待ち {props.approvals.length}件</p>
+        {props.approvals.map((item) => <button key={item.request_id} onClick={() => props.onApproval(item)}
+          className="flex w-full items-center gap-2 rounded px-1 py-1.5 text-left hover:bg-bg/70">
+          <span className="min-w-0 flex-1 truncate">{item.conversation_title || '無題の会話'}</span><span className="shrink-0 font-medium text-accent">開いて判断</span>
+        </button>)}
+      </section>}
 
-  function renderNodes(nodes: TreeNode[], depth: number): React.ReactNode {
-    return nodes.map((node) => {
-      if (node.kind === 'section') return renderSection(node.group, depth)
-      const { folder } = node
-      const key = `folder:${folder.path}`
-      const isCollapsed = !search && collapsed.has(key)
-      return (
-        <div key={key} className="mb-1">
-          <button onClick={() => toggle(key)} title={folder.path}
-            className="flex w-full min-w-0 items-center gap-1 rounded-lg px-1.5 py-1.5 text-left text-xs text-muted hover:bg-raised/40">
-            {isCollapsed ? <ChevronRight className="size-3.5 shrink-0" aria-hidden /> : <ChevronDown className="size-3.5 shrink-0" aria-hidden />}
-            <Folder className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate font-medium text-fg/80">{folder.name}</span>
-            <span className="ml-auto shrink-0 pl-1">{countItems(folder.children)}</span>
-          </button>
-          {!isCollapsed && <div className="ml-2.5 border-l border-border pl-1.5">{renderNodes(folder.children, depth + 1)}</div>}
-        </div>
-      )
-    })
-  }
-
-  return (
-    <>
-      {open && <div className="fixed inset-0 z-20 bg-black/40 md:hidden" onClick={onClose} aria-hidden />}
-      <aside
-        style={widthVar('sidebar', props.width)}
-        className={`fixed inset-y-0 left-0 z-30 flex w-72 flex-col border-r border-border bg-surface transition-transform md:static md:w-[var(--sidebar-w)] md:shrink-0 md:translate-x-0 ${
-          open ? 'translate-x-0' : '-translate-x-full'
-        } ${props.collapsed ? 'md:hidden' : ''}`}
-      >
-        <div className="flex items-center gap-2 p-3">
-          <button
-            onClick={() => props.onNew({ temporary: false, mode: 'chat', project: null })}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-fg"
-          >
-            <Plus className="size-4" aria-hidden /> 新しいチャット
-          </button>
-          <button
-            onClick={() => props.onNew({ temporary: true, mode: 'chat', project: null })}
-            title="一時チャット: アプリには保存して後から開けます。エージェント側には記録やメモリを残しません"
-            className="rounded-lg border border-border p-2 text-muted hover:text-fg"
-            aria-label="新しい一時チャット"
-          >
-            <Timer className="size-4" aria-hidden />
-          </button>
-          <button onClick={onClose} className="rounded-lg p-2 text-muted md:hidden" aria-label="閉じる">
-            <X className="size-4" aria-hidden />
-          </button>
-          <button onClick={props.onCollapse} className="hidden rounded-lg p-2 text-muted hover:text-fg md:block" aria-label="サイドバーを隠す" title="サイドバーを隠す">
-            <PanelLeftClose className="size-4" aria-hidden />
-          </button>
-        </div>
-        {props.approvals && props.approvals.length > 0 && (
-          <div className="mx-3 mb-2 rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs" aria-label="判断待ち">
-            <p className="mb-1 flex items-center gap-1.5 font-semibold text-warn">
-              <ShieldAlert className="size-3.5 shrink-0" aria-hidden />判断待ち（{props.approvals.length}件）
-            </p>
-            <div className="space-y-1">
-              {props.approvals.map((item) => (
-                <button
-                  key={item.request_id}
-                  onClick={() => props.onSelectApproval ? props.onSelectApproval(item) : props.onSelect(item.conversation_id)}
-                  className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-bg/70"
-                >
-                  <span className="min-w-0 flex-1 truncate text-fg">{item.conversation_title || '無題の会話'}</span>
-                  <span className="shrink-0 font-medium text-accent">開いて判断</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="flex items-center gap-2 px-3 pb-2">
-          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2 py-1.5">
-            <Search className="size-4 text-muted" aria-hidden />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="検索" className="w-full bg-transparent text-sm outline-none" />
-          </label>
-          <button onClick={props.onRefresh} disabled={props.refreshing} aria-label="会話一覧を更新" title="会話一覧を更新"
-            className="rounded-lg p-2 text-muted hover:text-fg disabled:opacity-50">
-            <RefreshCw className={`size-4 ${props.refreshing ? 'animate-spin' : ''}`} aria-hidden />
-          </button>
-        </div>
-        <nav className="flex-1 overflow-y-auto px-2 pb-2">
-          {props.serverUpdateNeeded && <p role="status" className="px-2 py-2 text-xs text-muted">新機能の反映待ちです。サーバーを再起動すると利用できます。</p>}
-          {renderNodes(buildTree(groups), 0)}
-          {props.conversations.length === 0 && <p className="px-2 py-6 text-center text-sm text-muted">会話はまだありません</p>}
-        </nav>
-        <div className="flex items-center justify-between border-t border-border p-2 text-sm">
-          <button onClick={props.onToggleHidden} className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-muted hover:text-fg">
-            {props.includeHidden ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
-            {props.includeHidden ? '非表示の会話を隠す' : '非表示の会話も表示'}
-          </button>
-          <span className="flex">
-            <button onClick={() => setPasskeys(true)} className="rounded-lg p-2 text-muted hover:text-fg" aria-label="パスキー" title="パスキー">
-              <KeyRound className="size-4" aria-hidden />
-            </button>
-            <button onClick={props.onSignOut} className="rounded-lg p-2 text-muted hover:text-fg" aria-label="ログアウト" title="ログアウト">
-              <LogOut className="size-4" aria-hidden />
-            </button>
-          </span>
-        </div>
-      </aside>
-      {!props.collapsed && <Resizer label="サイドバーの幅" edge="right" width={props.width} limits={SIDEBAR}
-        onChange={props.onWidth} onReset={props.onResetWidth} className="hidden md:block" />}
-      {passkeys && <PasskeyDialog onClose={() => setPasskeys(false)} onSignedOut={props.onSignOut} />}
-    </>
-  )
-}
-
-type ItemProps = {
-  nativeActions: boolean
-  item: Conversation
-  active: boolean
-  draggable: boolean
-  showProject: boolean
-  onSelect: () => void
-  onDragStart: () => void
-  onDrop: () => void
-  onMove: (delta: number) => void
-  onChanged: () => void
-  onError: (error: unknown) => void
-  onForked: (id: string) => void
-  onDeleted: () => void
-}
-
-function Item({ item, active, draggable, showProject, nativeActions, ...on }: ItemProps) {
-  const [menu, setMenu] = useState(false)
-  const [renaming, setRenaming] = useState(false)
-  const [title, setTitle] = useState(item.title)
-
-  function act(promise: Promise<unknown>, after: () => void = on.onChanged) {
-    setMenu(false)
-    promise.then(after).catch(on.onError)
-  }
-
-  function rename() {
-    setRenaming(false)
-    if (title.trim() && title.trim() !== item.title) act(api.update(item.id, { title: title.trim() }))
-  }
-
-  return (
-    <div
-      draggable={draggable && !renaming}
-      onDragStart={on.onDragStart}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={on.onDrop}
-      className={`group relative mb-0.5 ml-3 flex items-center rounded-lg ${active ? 'bg-raised' : 'hover:bg-raised/60'} ${item.hidden ? 'opacity-60' : ''}`}
-    >
-      {renaming ? (
-        <input
-          autoFocus
-          aria-label="会話の名前"
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          onBlur={rename}
+      <div className="flex items-center gap-2 px-3.5 pb-1 pt-2">
+        <span className={`size-2.5 shrink-0 rounded-full ${DOT[space.color] ?? DOT.indigo}`} aria-hidden />
+        {naming === space.id ? <input autoFocus aria-label="スペースの名前" value={name} maxLength={60} onChange={(event) => setName(event.target.value)} onBlur={named}
+          onFocus={(event) => event.currentTarget.select()}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) rename()
-            if (event.key === 'Escape') setRenaming(false)
-          }}
-          className="m-1 w-full rounded border border-accent bg-bg px-2 py-1 text-sm outline-none"
-        />
-      ) : (
-        <button onClick={on.onSelect} className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left text-sm">
-          {item.temporary && <Timer className="size-3.5 shrink-0 text-warn" aria-label="一時" />}
-          <span className="truncate">{item.title || '無題'}</span>
-          {showProject && item.project && <span className="shrink-0 truncate text-xs text-muted">◇{item.project}</span>}
-          {item.mode === 'code' && !showProject && <span className="shrink-0 rounded bg-raised px-1 text-[10px] text-muted">Code</span>}
-          {item.active_run && <span className="ml-auto size-2 shrink-0 animate-pulse rounded-full bg-accent" aria-label="応答中" />}
-        </button>
-      )}
-      {!renaming && (
-        <button
-          onClick={() => setMenu((value) => !value)}
-          className={`mr-1 rounded p-1 text-muted hover:text-fg ${menu ? '' : 'md:opacity-0 md:group-hover:opacity-100'}`}
-          aria-label="操作"
-        >
-          <MoreHorizontal className="size-4" aria-hidden />
-        </button>
-      )}
-      {menu && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setMenu(false)} aria-hidden />
-          <div className="absolute right-1 top-9 z-50 w-48 rounded-lg border border-border bg-bg py-1 text-sm shadow-lg">
-            <MenuItem icon={Pencil} label="名前を変更" onClick={() => { setMenu(false); setTitle(item.title); setRenaming(true) }} />
-            <MenuItem icon={item.pinned ? PinOff : Pin} label={item.pinned ? 'ピン留めを外す' : 'ピン留め'} onClick={() => act(api.update(item.id, { pinned: !item.pinned }))} />
-            <MenuItem icon={ArrowUp} label="上へ移動" onClick={() => { setMenu(false); on.onMove(-1) }} />
-            <MenuItem icon={ArrowDown} label="下へ移動" onClick={() => { setMenu(false); on.onMove(1) }} />
-            <MenuItem icon={item.hidden ? Eye : EyeOff} label={item.hidden ? '表示する' : '非表示にする'} onClick={() => act(api.update(item.id, { hidden: !item.hidden }))} />
-            {item.project && (
-              <MenuItem icon={FolderMinus} label="プロジェクトから外す" onClick={() => act(api.update(item.id, { project: '' }))} />
-            )}
-            <MenuItem
-              icon={GitBranch}
-              label="分岐"
-              onClick={() => {
-                setMenu(false)
-                api.fork(item.id).then((copy) => on.onForked(copy.id)).catch(on.onError)
-              }}
-            />
-            {nativeActions && item.has_native_session && <MenuItem icon={Trash2} label="CLI側も削除" danger onClick={() => {
-              if (window.confirm(`「${item.title || '無題'}」と関連するCodex・Claude Codeの元セッションも削除します。Codexが生成した子セッションも対象です。元に戻せません。続けますか？`)) act(api.remove(item.id, true), on.onDeleted)
-              else setMenu(false)
-            }} />}
-            <MenuItem
-              icon={Trash2}
-              label="アプリ内のみ削除"
-              danger
-              onClick={() => {
-                if (window.confirm(`「${item.title || '無題'}」を削除しますか？元に戻せません`)) act(api.remove(item.id), on.onDeleted)
-                else setMenu(false)
-              }}
-            />
-          </div>
-        </>
-      )}
-    </div>
-  )
+            event.stopPropagation()
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) named()
+            if (event.key === 'Escape') setNaming(null)
+          }} className="min-w-0 flex-1 rounded border border-accent bg-bg px-1.5 py-0.5 text-sm outline-none" />
+          : <h2 onDoubleClick={() => rename(space)} title={space.name} className="min-w-0 flex-1 truncate text-sm font-semibold">{space.name}</h2>}
+        <button onClick={(event) => setSpaceMenu(below(event.currentTarget))} aria-label="スペースの操作" className="shrink-0 rounded p-1 text-muted hover:text-fg"><MoreHorizontal className="size-4" aria-hidden /></button>
+      </div>
+
+      <nav aria-label="タブ" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <ul onDragOver={(event) => { if (event.dataTransfer.types.includes(TAB_DRAG)) event.preventDefault() }}
+          onDrop={(event) => { const id = event.dataTransfer.getData(TAB_DRAG); if (id) { event.preventDefault(); actions.move(id, space.id) } }}>
+          {space.tabs.map((tab, index) => <TabRow key={tab.id} {...props} tab={tab} next={space.tabs[index + 1]?.id} above={space.tabs[index - 1]?.id}
+            afterNext={space.tabs[index + 2]?.id} mixed={mixed} space={space} />)}
+        </ul>
+        <button onClick={props.onNewTab} title="新しいタブ（Alt+N）" className="mt-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-muted hover:bg-raised/60 hover:text-fg">
+          <Plus className="size-4 shrink-0" aria-hidden />新しいタブ</button>
+      </nav>
+
+      <div className="flex items-center gap-1 border-t border-border px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div role="group" aria-label="スペース" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+          {state.spaces.map((item) => <button key={item.id} onClick={() => props.onSpace(item.id)} aria-label={`スペース: ${item.name}`} title={item.name} aria-pressed={item.id === space.id}
+            onDragOver={(event) => { if (event.dataTransfer.types.includes(TAB_DRAG)) { event.preventDefault(); setDropDot(item.id) } }}
+            onDragLeave={() => setDropDot(null)}
+            onDrop={(event) => { setDropDot(null); const id = event.dataTransfer.getData(TAB_DRAG); if (id) { event.preventDefault(); actions.move(id, item.id) } }}
+            className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${dropDot === item.id ? 'bg-accent/25' : item.id === space.id ? 'bg-raised' : 'hover:bg-raised/60'}`}>
+            <span className={`rounded-full ${DOT[item.color] ?? DOT.indigo} ${item.id === space.id ? 'size-3' : 'size-2.5 opacity-60'}`} aria-hidden />
+          </button>)}
+          <button onClick={() => { const id = props.onAddSpace(); setName('新しいスペース'); setNaming(id) }} aria-label="スペースを追加" title="スペースを追加"
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised/60 hover:text-fg"><Plus className="size-4" aria-hidden /></button>
+        </div>
+        <button onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setAppMenu({ x: rect.left, y: rect.top - 140 }) }} aria-label="設定メニュー" title="設定"
+          className="shrink-0 rounded-lg p-2 text-muted hover:text-fg"><Settings className="size-4" aria-hidden /></button>
+      </div>
+    </aside>
+    {wide && !props.collapsed && <Resizer label="サイドバーの幅" edge="right" width={props.width} limits={SIDEBAR} onChange={props.onWidth} onReset={props.onResetWidth} />}
+
+    {spaceMenu && <Menu at={spaceMenu} label="スペースの操作" onClose={() => setSpaceMenu(null)}>
+      <MenuItem icon={Pencil} label="名前を変更" onClick={() => rename(space)} />
+      <div role="group" aria-label="色" className="flex gap-1 px-2 py-1.5">
+        {COLORS.map((color) => <button key={color} aria-label={`色: ${COLOR_NAME[color]}`} aria-pressed={space.color === color} onClick={() => { setSpaceMenu(null); props.onEditSpace(space.id, { color }) }}
+          className="flex size-8 items-center justify-center rounded-lg hover:bg-raised"><span className={`flex size-5 items-center justify-center rounded-full ${DOT[color]}`}>{space.color === color && <Check className="size-3.5 text-white" aria-hidden />}</span></button>)}
+      </div>
+      <MenuLine />
+      <MenuItem icon={Trash2} label="スペースを削除" danger disabled={state.spaces.length < 2} onClick={() => {
+        setSpaceMenu(null)
+        if (window.confirm(`スペース「${space.name}」と、そのタブ ${space.tabs.length} 個を閉じますか？会話やファイルは消えません。`)) props.onRemoveSpace(space.id)
+      }} />
+    </Menu>}
+    {appMenu && <Menu at={appMenu} label="設定メニュー" onClose={() => setAppMenu(null)}>
+      {props.onSettings && <MenuItem icon={Settings} label="設定" onClick={() => { setAppMenu(null); props.onSettings!() }} />}
+      <MenuItem icon={KeyRound} label="パスキー" onClick={() => { setAppMenu(null); props.onPasskeys() }} />
+      <MenuLine />
+      <MenuItem icon={LogOut} label="ログアウト" onClick={() => { setAppMenu(null); props.onSignOut() }} />
+    </Menu>}
+  </>
 }
 
-function MenuItem({ icon: Icon, label, onClick, danger }: {
-  icon: React.ComponentType<{ className?: string }>
-  label: string
-  onClick: () => void
-  danger?: boolean
+function TabRow({ tab, above, next, afterNext, mixed, space, state, shown, focus, titles, busy, unsaved, actions, wide }: Props & {
+  tab: Tab; above?: string; next?: string; afterNext?: string; mixed: boolean; space: Space
 }) {
-  return (
-    <button onClick={onClick} className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-raised ${danger ? 'text-danger' : ''}`}>
-      <Icon className="size-4" />
-      {label}
+  const [menu, setMenu] = useState<Point | null>(null)
+  const [drop, setDrop] = useState<'before' | 'after' | null>(null)
+  const [name, setName] = useState<string | null>(null)
+  const { icon: Icon } = KIND[tab.kind]
+  const title = titles(tab)
+  const working = busy(tab)
+  const visible = shown.includes(tab.id)
+  const project = tab.project && tab.kind !== 'start' && mixed ? shortName(copyOf(tab.project) ?? tab.project) : null
+  const run = (action: () => void) => () => { setMenu(null); action() }
+  const rename = () => setName(title)
+  const named = () => {
+    // Left as it was: the automatic name stays automatic
+    if (name !== null && name.trim() !== title) actions.rename(tab.id, name)
+    setName(null)
+  }
+  if (name !== null) return <li className="mb-0.5 flex items-center gap-2.5 rounded-lg bg-bg px-2.5 py-1 ring-1 ring-accent">
+    <Icon className="size-4 shrink-0 text-accent" aria-hidden />
+    <input autoFocus aria-label="タブの名前" value={name} maxLength={60} placeholder="空にすると自動の名前" onChange={(event) => setName(event.target.value)} onBlur={named}
+      onFocus={(event) => event.currentTarget.select()}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) named()
+        if (event.key === 'Escape') setName(null)
+      }} className="min-w-0 flex-1 bg-transparent py-1 text-sm outline-none" />
+  </li>
+  return <li draggable onDragStart={(event) => {
+      event.dataTransfer.setData(TAB_DRAG, tab.id)
+      event.dataTransfer.effectAllowed = 'move'
+      // Changing the page inside dragstart cancels the drag in Chromium
+      window.setTimeout(() => actions.drag(tab.id), 0)
+    }} onDragEnd={() => actions.drag(null)}
+    onDragOver={(event) => {
+      if (!event.dataTransfer.types.includes(TAB_DRAG)) return
+      event.preventDefault()
+      const rect = event.currentTarget.getBoundingClientRect()
+      setDrop(event.clientY < rect.top + rect.height / 2 ? 'before' : 'after')
+    }} onDragLeave={() => setDrop(null)}
+    onDrop={(event) => {
+      const id = event.dataTransfer.getData(TAB_DRAG)
+      const side = drop
+      setDrop(null)
+      if (!id) return
+      event.preventDefault()
+      event.stopPropagation()
+      actions.move(id, space.id, side === 'before' ? tab.id : next === id ? afterNext : next)
+    }}
+    onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}
+    className={`group relative mb-0.5 flex items-center rounded-lg ${tab.id === focus ? 'bg-bg shadow-sm ring-1 ring-border' : visible ? 'bg-raised' : 'hover:bg-raised/60'}`}>
+    {drop && <span aria-hidden className={`absolute inset-x-1 h-0.5 rounded bg-accent ${drop === 'before' ? '-top-0.5' : '-bottom-0.5'}`} />}
+    <button onClick={() => actions.show(tab.id)} onDoubleClick={() => { if (wide) rename() }} onAuxClick={(event) => { if (event.button === 1) actions.close(tab.id) }} aria-current={tab.id === focus ? 'page' : undefined}
+      title={tab.project ? `${title}（${tab.project}）` : title} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm">
+      <Icon className={`size-4 shrink-0 ${tab.id === focus ? 'text-accent' : 'text-muted'}`} aria-hidden />
+      <span className="min-w-0 flex-1"><span className="block truncate">{title}</span>
+        {project && <span className="block truncate text-xs text-muted">{project}</span>}</span>
+      {working && <span className={`size-2 shrink-0 animate-pulse rounded-full ${working === 'waiting' ? 'bg-warn' : 'bg-accent'}`} aria-label={working === 'waiting' ? '判断待ち' : '実行中'} />}
+      {unsaved.has(tab.id) && <span className="shrink-0 text-xs text-warn" aria-label="未保存">●</span>}
     </button>
-  )
+    <button onClick={(event) => setMenu(below(event.currentTarget))} aria-label={`タブ「${title}」の操作`}
+      className={`shrink-0 rounded p-1 text-muted hover:text-fg focus-visible:block ${wide && !menu ? 'hidden group-hover:block' : ''}`}><MoreHorizontal className="size-4" aria-hidden /></button>
+    <button onClick={() => actions.close(tab.id)} aria-label={`タブ「${title}」を閉じる`} title="閉じる（Alt+W）"
+      className={`mr-1 shrink-0 rounded p-1 text-muted hover:text-fg focus-visible:block ${wide ? 'hidden group-hover:block' : ''}`}><X className="size-4" aria-hidden /></button>
+    {menu && <Menu at={menu} label={`タブ「${title}」の操作`} onClose={() => setMenu(null)}>
+      {wide && <MenuItem icon={Columns2} label="右に並べる" onClick={run(() => actions.split(tab.id, 'right'))} />}
+      {wide && <MenuItem icon={Rows2} label="下に並べる" onClick={run(() => actions.split(tab.id, 'bottom'))} />}
+      <MenuItem icon={Pencil} label="名前を変更" onClick={run(rename)} />
+      <MenuItem icon={ArrowUp} label="上へ移動" disabled={!above} onClick={run(() => actions.move(tab.id, space.id, above))} />
+      <MenuItem icon={ArrowDown} label="下へ移動" disabled={!next} onClick={run(() => actions.move(tab.id, space.id, afterNext))} />
+      {state.spaces.length > 1 && <MenuLine />}
+      {state.spaces.filter((item) => item.id !== space.id).map((item) => <MenuItem key={item.id} label={`「${item.name}」へ移す`} onClick={run(() => actions.move(tab.id, item.id))}
+        icon={() => <span className={`mx-0.5 size-3 shrink-0 rounded-full ${DOT[item.color] ?? DOT.indigo}`} />} />)}
+      <MenuLine />
+      <MenuItem icon={X} label="閉じる" hint="Alt W" onClick={run(() => actions.close(tab.id))} />
+      <MenuItem label="ほかのタブを閉じる" disabled={space.tabs.length < 2} onClick={run(() => actions.closeOthers(tab.id))} />
+    </Menu>}
+  </li>
 }

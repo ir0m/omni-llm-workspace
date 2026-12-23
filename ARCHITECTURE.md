@@ -21,7 +21,7 @@ flowchart TD
 
 | 領域 | パス | 責務 |
 |---|---|---|
-| **UI** | `web/src/` | 会話・Docs・設定の画面表示、SSE 受信、承認操作 |
+| **UI** | `web/src/` | スペース・タブ・分割配置（`spaces.ts` は React 非依存の純粋関数）、会話・グラフ・ファイルの画面表示、SSE 受信、承認操作 |
 | **API 境界** | `omniws/api/` | HTTP/SSE/WS の入出力検証、認可チェック、例外の HTTP 変換 |
 | **オーケストレーション** | `omniws/engine/` | **外部フレームワーク非依存**の3層（ハーネス・ループ・グラフ）。HTTP/FastAPI を一切知らない純粋 Python 層 |
 | **実行基盤** | `omniws/runs.py`, `omniws/scripts_runner.py`, `omniws/context.py`, `omniws/shared_log.py` | 非同期 Run 管理、予算監視、0トークン検証実行、ポータブル引き継ぎ要約、共有知識ログ |

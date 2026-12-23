@@ -1,4 +1,4 @@
-/** Resolve file links (file://, absolute, or project-relative paths with #L10-L20, :10, #heading, or #page=2) into Docs targets. */
+/** Resolve file links (file://, absolute, or project-relative paths with #L10-L20, :10, #heading, or #page=2) into files to open. */
 import type { ProjectList } from './api'
 
 export type DocsTarget = {
@@ -162,10 +162,10 @@ export function formatDocsTarget(target: DocsTarget): string {
   const loc = target.path ? `${target.project}/${target.path}` : target.project
   if (target.line) {
     return target.endLine && target.endLine !== target.line
-      ? `文書で開く: ${loc} (${target.line}〜${target.endLine}行)`
-      : `文書で開く: ${loc} (${target.line}行)`
+      ? `ファイルで開く: ${loc} (${target.line}〜${target.endLine}行)`
+      : `ファイルで開く: ${loc} (${target.line}行)`
   }
-  if (target.page) return `文書で開く: ${loc} (${target.page}頁)`
-  if (target.heading) return `文書で開く: ${loc}#${target.heading}`
-  return `文書で開く: ${loc}`
+  if (target.page) return `ファイルで開く: ${loc} (${target.page}頁)`
+  if (target.heading) return `ファイルで開く: ${loc}#${target.heading}`
+  return `ファイルで開く: ${loc}`
 }

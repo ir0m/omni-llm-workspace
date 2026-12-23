@@ -1,6 +1,6 @@
 """Browser regression for Docs (requires a built web/, typst, tectonic and Chromium).
 
-uvx --with playwright==1.56.0 python tests/browser_docs.py /tmp/omni-docs-ui
+uvx --with playwright==1.56.0 python tests/browser_docs.py /tmp/omni-docs-ui [--dist web/dist]
 Uses a disposable app with no providers or agents; never connects to the user's server.
 """
 
@@ -16,7 +16,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def serve(folder: Path, port: int) -> None:
+def serve(folder: Path, port: int, dist: Path) -> None:
     sys.path.insert(0, str(ROOT))
     import uvicorn
     from omniws.config import Settings
@@ -33,7 +33,7 @@ def serve(folder: Path, port: int) -> None:
         omni_public_urls=f"http://127.0.0.1:{port}",
     )
     app = create_app(
-        settings, web_dist=ROOT / "web/dist", registry=Registry(settings, {}), agents={}
+        settings, web_dist=dist, registry=Registry(settings, {}), agents={}
     )
     uvicorn.run(app, host="127.0.0.1", port=port)
 
@@ -49,6 +49,7 @@ def check(base: str, artifacts: Path) -> None:
         b = p.chromium.launch()
         context = b.new_context(viewport={"width": 1440, "height": 950})
         page = context.new_page()
+        page.set_default_timeout(10000)
         errors = []
         context.on(
             "page", lambda tab: tab.on("pageerror", lambda e: errors.append(str(e)))
@@ -57,8 +58,8 @@ def check(base: str, artifacts: Path) -> None:
         page.goto(base)
         page.fill("input[type=password]", "pw")
         page.keyboard.press("Enter")
-        page.get_by_role("button", name="文書", exact=True).click()
-        page.get_by_label("プロジェクト", exact=True).select_option("demo")
+        page.get_by_role("button", name="demo", exact=True).click()
+        page.get_by_role("button", name="ファイル 文書").click()
         expect(
             page.get_by_role("button", name="テンプレート", exact=True)
         ).to_have_count(0)
@@ -85,7 +86,7 @@ def check(base: str, artifacts: Path) -> None:
         hidden.uncheck()
         expect(tree.get_by_role("button", name=".agents", exact=True)).to_have_count(0)
         expect(page.locator(".cm-content")).to_contain_text("keep this draft")
-        expect(page.get_by_label("未保存", exact=True)).to_be_visible()
+        expect(page.get_by_label("未保存", exact=True).first).to_be_visible()
         hidden.check()
         expect(tree.get_by_role("button", name=".agents", exact=True)).to_be_visible()
         expect(page.locator(".cm-content")).to_contain_text("keep this draft")
@@ -103,7 +104,7 @@ def check(base: str, artifacts: Path) -> None:
         expect(page.get_by_role("button", name=".gitignore", exact=True)).to_have_count(
             0
         )
-        page.get_by_role("button", name="Home.md", exact=True).click()
+        tree.get_by_role("button", name="Home.md", exact=True).click()
         expect(
             page.get_by_role("button", name="次のノート", exact=True)
         ).to_be_enabled()
@@ -131,7 +132,7 @@ def check(base: str, artifacts: Path) -> None:
         page.keyboard.press("Control+s")
         expect(page.locator(".cm-content")).to_contain_text("[[Home]]")
         expect(page.get_by_label("未保存", exact=True)).to_have_count(0)
-        page.get_by_role("button", name="slides.md", exact=True).click()
+        tree.get_by_role("button", name="slides.md", exact=True).click()
         expect(page.get_by_label("スライド 3", exact=True)).to_be_visible()
         page.get_by_role("button", name="発表", exact=True).click()
         dialog = page.get_by_role("dialog", name="発表者ビュー")
@@ -176,7 +177,7 @@ def check(base: str, artifacts: Path) -> None:
         expect(audience.locator(".marpit h2")).to_have_text("伝えたいこと")
         audience.close()
         for file in ["main.typ", "main.tex"]:
-            page.get_by_role("button", name=file, exact=True).click()
+            tree.get_by_role("button", name=file, exact=True).click()
             expect(
                 page.get_by_label("プレビュー", exact=True).get_by_role("status")
             ).to_contain_text("コンパイル成功", timeout=20000)
@@ -218,8 +219,13 @@ def check(base: str, artifacts: Path) -> None:
 
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "--serve":
-        serve(Path(sys.argv[2]), int(sys.argv[3]))
+        serve(Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))
         return
+    dist = ROOT / "web/dist"
+    if "--dist" in sys.argv:
+        at = sys.argv.index("--dist")
+        dist = Path(sys.argv[at + 1]).resolve()
+        del sys.argv[at:at + 2]
     artifacts = Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/omni-docs-ui")
     artifacts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="omni-docs-test-") as temporary:
@@ -259,6 +265,7 @@ def main() -> None:
                     "--serve",
                     str(folder),
                     str(port),
+                    str(dist),
                 ],
                 cwd=ROOT,
                 env=env,

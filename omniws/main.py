@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 import asyncio
 import logging
@@ -13,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, app_settings
-from .api import attachments, conversations, executors, inbox, inputs, projects, runs, scripts, sessions, shared_log, terminals, workflows as workflows_api, worktrees
+from .api import attachments, conversations, executors, inbox, inputs, projects, runs, scripts, sessions, shared_log, spaces, terminals, workflows as workflows_api, worktrees
 from .api import settings as settings_api
 from .auth import Auth, OriginCheck, SecurityHeaders, require_user
 from .auth import router as auth_router
@@ -113,6 +114,7 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
     app.state.workflows = WorkflowManager(app.state)
     app.state.terminals = set()
     app.state.worktree_lock = asyncio.Lock()
+    app.state.spaces_lock = threading.Lock()
     app.state.external_sessions = ExternalSessions(app.state)
     # Guards against DNS rebinding and cross-site requests: the app will run agents on this machine.
     app.add_middleware(SecurityHeaders)
@@ -122,7 +124,7 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
     app.include_router(auth_router)
     signed_in = [Depends(require_user)]
     for router in (attachments.router, conversations.router, runs.router, executors.router, projects.router, scripts.router, sessions.router,
-                   shared_log.router, settings_api.router, inputs.router, terminals.router, worktrees.router, workflows_api.router, inbox.router):
+                   shared_log.router, settings_api.router, inputs.router, terminals.router, worktrees.router, workflows_api.router, inbox.router, spaces.router):
         app.include_router(router, dependencies=signed_in)
     app.include_router(terminals.ws_router)
     mount_web(app, web_dist)

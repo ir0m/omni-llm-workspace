@@ -197,3 +197,16 @@ def test_worktree_of_a_nested_project_stays_in_its_group(client):
     assert item['name'] in names
     assert client.get(f"/api/projects/{item['name']}/worktree-result").status_code == 200
     assert client.delete(f"/api/projects/{item['name']}/worktree").status_code == 200
+
+
+def test_the_list_says_when_copies_are_not_allowed(tmp_path):
+    from fastapi.testclient import TestClient
+    from omniws.main import create_app
+    from .conftest import PASSWORD, make_settings
+
+    for limit, expected in (("ask", True), ("deny", False)):
+        settings = make_settings(tmp_path / limit, omni_outside_write=limit, omni_allow_project_create=True, omni_allow_shell=True)
+        with TestClient(create_app(settings, web_dist=Path("/nonexistent"), agents={})) as client:
+            assert client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200
+            assert client.post("/api/projects", json={"name": "app", "git_init": True, "readme": True, "gitignore": False}).status_code < 300
+            assert client.get("/api/projects/app/worktrees").json()["can_create"] is expected

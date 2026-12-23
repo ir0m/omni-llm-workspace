@@ -1,13 +1,14 @@
-"""Browser smoke test for Chat, Code and approvals (requires Chromium for Playwright and a built web app).
+"""Browser smoke test for the whole screen: tabs and spaces, Chat, Code, approvals, graphs and files (requires Chromium for Playwright and a built web app).
 
 scripts/check --ui runs it with a fresh build; by hand:
 uvx --with playwright==1.56.0 python tests/browser_smoke.py /tmp/omni-smoke [--dist web/dist]
 
 Uses a disposable app whose only executors are a fake API model and a fake OpenCode (tests/fake_acp_agent.py);
 never connects to the user's server or any real service. Screenshots of PC and phone widths go to the folder,
-and failure.png shows the page when a step fails.
+and failure-<part>.png shows the page when a step fails. The two parts have a server each and run at the same time.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import socket
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,19 +65,50 @@ def serve(folder: Path, port: int, dist: Path) -> None:
 
 
 def shown(page, label: str):
-    """The visible control with that label (the phone layout keeps hidden copies of some)."""
+    """The visible control with that label (hidden tabs keep theirs)."""
     return page.get_by_label(label, exact=True).filter(visible=True)
+
+
+def button(page, name: str, exact: bool = True):
+    return page.get_by_role("button", name=name, exact=exact).filter(visible=True)
 
 
 def no_overflow(page) -> None:
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "horizontal overflow"
-    assert page.evaluate("""() => {
-      const visibleMain = [...document.querySelectorAll('main')].find((el) => el.getBoundingClientRect().width > 0);
-      return !visibleMain || visibleMain.getBoundingClientRect().right <= window.innerWidth + 1;
-    }"""), "main pane clipped past viewport width"
+    clipped = page.evaluate("""() => [...document.querySelectorAll('section[data-pane]')]
+      .filter((el) => getComputedStyle(el).visibility === 'visible' && el.getBoundingClientRect().right > window.innerWidth + 1)
+      .map((el) => el.getAttribute('aria-label'))""")
+    assert not clipped, f"pane clipped past viewport width: {clipped}"
 
 
-def steps(page, base: str, artifacts: Path, project: Path) -> None:
+def panes(page) -> list[str]:
+    return page.evaluate("""() => [...document.querySelectorAll('section[data-pane]')]
+      .filter((el) => getComputedStyle(el).visibility === 'visible').map((el) => el.getAttribute('aria-label'))""")
+
+
+def swipe(page, selector: str, start: int, end: int) -> None:
+    page.evaluate("""([selector, start, end]) => {
+      const target = [...document.querySelectorAll(selector)].find((el) => getComputedStyle(el).visibility === 'visible');
+      const touch = (x) => new Touch({ identifier: 1, target, clientX: x, clientY: 300, pageX: x, pageY: 300 });
+      const send = (type, x, touches) => target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches, targetTouches: touches, changedTouches: [touch(x)] }));
+      send('touchstart', start, [touch(start)]);
+      send('touchmove', (start + end) / 2, [touch((start + end) / 2)]);
+      send('touchend', end, []);
+    }""", [selector, start, end])
+
+
+def sign_in(page, base: str):
+    """Logs in and returns the sidebar, its tab list, and a way to find a tab by its title."""
+    page.goto(base)
+    page.fill("input[type=password]", "pw")
+    page.keyboard.press("Enter")
+    sidebar = page.get_by_role("complementary", name="スペースとタブ")
+    tabs = sidebar.get_by_role("navigation", name="タブ")
+    return sidebar, tabs, lambda name: tabs.locator("li > button:first-child", has_text=name)
+
+
+def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
+    """Chat, approvals, graphs, reload and quota."""
     from playwright.sync_api import expect
 
     # Local speech stub: a test never opens a microphone or contacts a speech service.
@@ -86,18 +119,17 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
       stop() { this.onend?.() }
       abort() { this.onend?.() }
     }""")
-    page.goto(base)
-    page.fill("input[type=password]", "pw")
-    page.keyboard.press("Enter")
+    sidebar, tabs, tab = sign_in(page, base)
+    current = tabs.locator('[aria-current="page"]')
+    new_tab = tabs.get_by_role("button", name="新しいタブ", exact=True).last
 
-    nav = page.get_by_role("navigation", name="アプリ")
-    expect(nav.get_by_role("button", name="AI", exact=True)).to_have_attribute("aria-current", "page")
-    expect(nav.get_by_role("button", name="今日")).to_have_count(0)
-    expect(nav.get_by_role("button", name="予定")).to_have_count(0)
-    expect(nav.get_by_role("button", name="連絡")).to_have_count(0)
+    # The search page is the root: it lists the projects
+    expect(button(page, "app")).to_be_visible()
+    page.screenshot(path=str(artifacts / "root.png"))
 
     # Settings: space-hold voice input configuration
-    nav.get_by_role("button", name="設定").click()
+    button(page, "設定メニュー").click()
+    page.get_by_role("menuitem", name="設定", exact=True).click()
     page.get_by_role("button", name="入力", exact=True).click()
     trial = shown(page, "長押しを試す入力欄")
     delay = page.get_by_role("slider")
@@ -115,8 +147,10 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     expect(trial).to_have_value("試す ")
     assert page.evaluate("window.micStarts || 0") == 0
     page.get_by_role("dialog").get_by_role("button", name="閉じる").click()
+
+    # A chat without a project
+    button(page, "プロジェクトなしで新しいチャット", exact=False).click()
     composer = shown(page, "メッセージ")
-    composer.click()
     expect(composer).to_be_focused()
     composer.dispatch_event("keydown", {"code": "Space", "key": " ", "isComposing": True})
     page.wait_for_timeout(300)
@@ -131,33 +165,42 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     expect(composer).to_have_value("下書き")
     assert page.evaluate("window.micStarts") == 1
 
-    # Chat with an API model + file:// link jump into Docs at exact line
-    page.get_by_role("button", name="新しいチャット", exact=True).first.click()
+    # A failed send keeps the text and the conversation; the retry doesn't make a second one
     shown(page, "実行元").select_option("fake")
-    shown(page, "メッセージ").fill("こんにちは")
+    composer.fill("こんにちは")
     page.route("**/api/conversations/*/messages", lambda route: route.abort(), times=1)
-    page.get_by_role("button", name="送信", exact=True).click()
+    button(page, "送信").click()
     expect(page.get_by_role("alert")).to_be_visible()
     expect(composer).to_have_value("こんにちは")
     page.get_by_role("alert").get_by_role("button", name="閉じる").click()
-    page.get_by_role("button", name="送信", exact=True).click()
+    button(page, "送信").click()
     expect(page.get_by_text("こんにちは、世界")).to_be_visible()
+    expect(tab("こんにちは")).to_have_count(1)
+    assert page.evaluate("fetch('/api/conversations?include_hidden=true').then((r) => r.json()).then((l) => l.length)") == 1
     no_overflow(page)
     page.screenshot(path=str(artifacts / "chat.png"))
 
-    # Click file:// link -> jumps directly to Docs -> app/main.py line 2
+    # A file:// link opens the file at its line beside the chat
     page.get_by_role("link", name="main.py", exact=True).click()
-    expect(nav.get_by_role("button", name="文書", exact=True)).to_have_attribute("aria-current", "page")
-    expect(page.get_by_role("navigation", name="パンくず")).to_contain_text("main.py")
+    expect(current).to_contain_text("main.py")
+    expect(shown(page, "パンくず")).to_contain_text("main.py")
     expect(page.locator(".cm-content")).to_contain_text("def greet")
     expect(page.locator(".cm-activeLine")).to_contain_text("return f'Hello, {name}'")
-    nav.get_by_role("button", name="AI", exact=True).click()
+    expect(page.get_by_text("こんにちは、世界")).to_be_visible()
+    assert panes(page) == ["こんにちは", "main.py"], panes(page)
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "split.png"))
+    button(page, "分割を閉じる").last.click()
+    expect(tab("main.py")).to_have_count(1)  # the tab stays
+    assert panes(page) == ["こんにちは"], panes(page)
 
-    # Code with an agent that asks before editing and before running a command
-    page.get_by_role("button", name="新しいチャット", exact=True).first.click()
-    page.get_by_role("radio", name="Code", exact=True).click()
-    shown(page, "プロジェクト").click()
-    page.locator('button[title="app"]').filter(visible=True).click()
+    # Project -> new chat: Code with an agent that asks before editing and before running a command
+    new_tab.click()
+    button(page, "app").click()
+    expect(page.get_by_role("heading", name="app", exact=True)).to_be_visible()
+    page.screenshot(path=str(artifacts / "project.png"))
+    button(page, "新しいチャット", exact=False).last.click()
+    expect(shown(page, "モード").get_by_role("radio", name="Code", exact=True)).to_be_checked()
     shown(page, "実行元").select_option("opencode_free")
     shown(page, "モデル").select_option("opencode/alpha-free")
     shown(page, "承認").select_option("ask")
@@ -165,14 +208,15 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.route("**/api/runs/*/events", lambda route: route.fulfill(
         status=200, content_type="text/event-stream", body="retry: 1600\n\n"), times=1)
     shown(page, "メッセージ").fill("hello.txt を作って")
-    page.get_by_role("button", name="送信", exact=True).click()
+    button(page, "送信").click()
     expect(page.get_by_text("接続が切れました。再接続しています…")).to_be_visible()
-    allow = page.get_by_role("button", name="許可", exact=True)
+    allow = button(page, "許可")
     expect(allow).to_be_visible()
     page.screenshot(path=str(artifacts / "approval-edit.png"))
-    # Switch to another chat and confirm the Sidebar approval alert jumps back to the waiting conversation
-    page.get_by_role("button", name="こんにちは", exact=False).first.click()
-    waiting = page.get_by_role("button", name="開いて判断", exact=False)
+    # From another tab, the sidebar's alert leads back to the waiting conversation
+    tab("こんにちは").click()
+    expect(allow).to_have_count(0)
+    waiting = button(page, "開いて判断", exact=False)
     expect(waiting).to_be_visible(timeout=12000)
     waiting.click()
     expect(allow).to_be_visible()
@@ -187,38 +231,46 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     no_overflow(page)
     page.screenshot(path=str(artifacts / "code.png"))
 
-    # Workflow panel ("自動実行" tab): start plan-code-review -> pause at HumanGate -> approve via Inbox dialog
-    page.get_by_role("button", name="ファイル・差分を開く", exact=True).click()
-    page.get_by_role("tab", name="自動実行", exact=True).click()
-    wf_panel = page.locator("#project-tab-content")
-    wf_panel.get_by_label("ワークフロー種別").select_option("plan-code-review")
-    wf_panel.get_by_label("目標・指示").fill("README を整理する")
-    wf_panel.get_by_label("実行モデル（Coder / Planner）").select_option("fake::m1")
-    wf_panel.get_by_label("レビュー用モデル（別モデル Evaluator）").select_option("fake::m1")
-    wf_panel.get_by_role("button", name="開始", exact=True).click()
-    expect(wf_panel.get_by_text("実装計画の承認")).to_be_visible(timeout=10000)
+    # The file the agent wrote opens beside, and the browser's back button returns
+    button(page, "ファイルで開く: app/hello.txt").click()
+    expect(current).to_contain_text("hello.txt")
+    expect(page.locator(".cm-content").filter(visible=True)).to_contain_text("hi")
+    page.go_back()
+    expect(current).to_contain_text("hello.txt を作って")
+    page.go_forward()
+    expect(current).to_contain_text("hello.txt")
+    button(page, "分割を閉じる").last.click()
+
+    # Graph: plan -> gate -> implement -> review -> gate, watched and decided in one tab
+    tab("hello.txt を作って").click()
+    shown(page, "app の表示").get_by_role("button", name="グラフ").click()
+    page.get_by_role("radio", name="計画 → 実装 → レビュー", exact=False).click()
+    shown(page, "頼むこと").fill("README を整理する")
+    shown(page, "実装するモデル").select_option("opencode_free::opencode/alpha-free")
+    shown(page, "レビューするモデル").select_option("fake::m1")
+    page.screenshot(path=str(artifacts / "graph-new.png"))
+    button(page, "始める").click()
+    gate = page.get_by_role("region", name="実装計画の承認")
+    expect(gate).to_be_visible(timeout=10000)
+    expect(button(page, "計画の承認: 判断待ち")).to_be_visible()
     no_overflow(page)
-    page.screenshot(path=str(artifacts / "workflow-desktop.png"))
-    wf_alert = page.get_by_role("button", name="[ワークフロー] README を整理する", exact=False)
-    expect(wf_alert).to_be_visible(timeout=10000)
-    wf_alert.click()
-    gate_dialog = page.get_by_role("dialog", name="実装計画の承認")
-    expect(gate_dialog).to_be_visible()
-    page.screenshot(path=str(artifacts / "workflow-gate-dialog.png"))
-    gate_dialog.get_by_role("button", name="承認して続行", exact=True).click()
-    expect(wf_panel.get_by_text("実装結果の最終確認")).to_be_visible(timeout=10000)
-    wf_panel.get_by_role("button", name="承認して続行", exact=True).click()
-    expect(wf_panel.get_by_text("完了", exact=True).first).to_be_visible(timeout=10000)
-    page.get_by_role("button", name="ファイル・差分を閉じる", exact=True).click()
+    page.screenshot(path=str(artifacts / "graph-gate.png"))
+    # The alert opens the run from anywhere, also after its tab was closed
+    page.keyboard.press("Alt+w")
+    expect(tab("グラフ")).to_have_count(0)
+    alert = sidebar.get_by_role("button", name="README を整理する", exact=False)
+    expect(alert).to_be_visible(timeout=10000)
+    alert.click()
+    gate.get_by_role("button", name="承認して続ける").click()
+    final = page.get_by_role("region", name="実装結果の最終確認")
+    expect(final).to_be_visible(timeout=20000)
+    button(page, "実装と検証: 完了").click()
+    page.screenshot(path=str(artifacts / "graph-final.png"))
+    final.get_by_role("button", name="承認して続ける").click()
+    expect(page.get_by_role("status").filter(has_text="完了", visible=True)).to_be_visible(timeout=10000)
 
-    # ToolCard "文書で開く" button jumps straight to hello.txt in Docs
-    page.get_by_role("button", name="文書で開く: app/hello.txt", exact=True).click()
-    expect(nav.get_by_role("button", name="文書", exact=True)).to_have_attribute("aria-current", "page")
-    expect(page.get_by_role("navigation", name="パンくず")).to_contain_text("hello.txt")
-    expect(page.locator(".cm-content")).to_contain_text("hi")
-    nav.get_by_role("button", name="AI", exact=True).click()
-
-    # The same conversation at phone width, after a reload
+    # The same conversation at phone width, after a reload that first can't reach the server
+    tab("hello.txt を作って").click()
     page.set_viewport_size({"width": 390, "height": 844})
     page.route("**/api/auth/me", lambda route: route.abort(), times=1)
     page.reload()
@@ -227,47 +279,50 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.wait_for_timeout(350)  # let the sidebar transition settle
     no_overflow(page)
     page.screenshot(path=str(artifacts / "code-mobile.png"))
+    page.set_viewport_size({"width": 1440, "height": 950})
 
     # Chat with Antigravity (agy): model + effort selection, quota meter, per-message token usage, and Accounts card
-    page.set_viewport_size({"width": 1440, "height": 950})
-    page.get_by_role("button", name="新しいチャット", exact=True).first.click()
+    page.keyboard.press("Alt+n")
+    button(page, "プロジェクトなしで新しいチャット", exact=False).click()
     shown(page, "実行元").select_option("agy")
     shown(page, "モデル").select_option("gemini-4-neon")
     shown(page, "思考の深さ").select_option("xhigh")
-    expect(page.get_by_text("Gemini 5時間", exact=True)).to_be_visible()
-    expect(page.get_by_text("10%", exact=True)).to_be_visible()
+    expect(page.get_by_text("Gemini 5時間", exact=True).filter(visible=True)).to_be_visible()
+    expect(page.get_by_text("10%", exact=True).filter(visible=True)).to_be_visible()
     shown(page, "メッセージ").fill("agy のテスト")
-    page.get_by_role("button", name="送信", exact=True).click()
+    button(page, "送信").click()
     expect(page.get_by_text("ok:gemini-4-neon:xhigh")).to_be_visible()
     expect(page.get_by_text("入力 4,000 · 出力 120 · キャッシュ 1,500 · 推論 201 · 文脈 1% / 1049k")).to_be_visible()
-    expect(page.get_by_text("15%", exact=True)).to_be_visible()
+    expect(page.get_by_text("15%", exact=True).filter(visible=True)).to_be_visible()
     no_overflow(page)
     page.screenshot(path=str(artifacts / "agy-desktop.png"))
     page.set_viewport_size({"width": 390, "height": 844})
-    page.wait_for_timeout(350)  # let the sidebar transition settle
+    page.wait_for_timeout(350)
     no_overflow(page)
     page.screenshot(path=str(artifacts / "agy-mobile.png"))
     page.set_viewport_size({"width": 1440, "height": 950})
-    nav.get_by_role("button", name="設定").click()
+    button(page, "設定メニュー").click()
+    page.get_by_role("menuitem", name="設定", exact=True).click()
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_role("heading", name="Antigravity（agy）")).to_be_visible()
     expect(dialog.get_by_text("Google AI Pro", exact=True)).to_be_visible()
     page.screenshot(path=str(artifacts / "settings-accounts.png"))
     dialog.get_by_role("button", name="閉じる").click()
-    # Switch between conversations and confirm the earlier chat is still intact
-    page.get_by_role("button", name="こんにちは", exact=False).first.click()
+    # Switching between conversations shows each one intact
+    tab("こんにちは").click()
     expect(page.get_by_text("こんにちは、世界")).to_be_visible()
-    page.get_by_role("button", name="agy のテスト", exact=False).first.click()
+    tab("agy のテスト").click()
     expect(page.get_by_text("ok:gemini-4-neon:xhigh")).to_be_visible()
 
     # Reading just above the bottom must survive a background inbox update.
-    page.get_by_role("button", name="新しいチャット", exact=True).first.click()
+    new_tab.click()
+    button(page, "プロジェクトなしで新しいチャット", exact=False).click()
     shown(page, "実行元").select_option("fake")
-    composer.fill("スクロール確認\n" * 60)
-    page.get_by_role("button", name="送信", exact=True).click()
-    expect(page.get_by_text("こんにちは、世界")).to_be_visible()
-    expect(page.get_by_role("button", name="会話を更新", exact=True)).to_be_enabled()
-    history = page.locator("main > .overflow-y-auto")
+    shown(page, "メッセージ").fill("スクロール確認\n" * 60)
+    button(page, "送信").click()
+    expect(page.get_by_text("こんにちは、世界").filter(visible=True)).to_be_visible()
+    expect(button(page, "会話を更新")).to_be_enabled()
+    history = page.locator("main > .overflow-y-auto").filter(visible=True)
     gap = "el => el.scrollHeight - el.clientHeight - el.scrollTop"
     assert history.evaluate("el => el.scrollTop > 40") and history.evaluate(gap) == 0
     history.evaluate("el => el.scrollTop -= 40")
@@ -275,42 +330,83 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
         "approvals": [{"request_id": "probe", "conversation_id": "other", "conversation_title": "別の承認依頼"}],
         "working": [],
     }), times=1)
-    expect(page.get_by_role("button", name="別の承認依頼")).to_be_visible(timeout=10000)
+    expect(button(page, "別の承認依頼", exact=False)).to_be_visible(timeout=10000)
     assert history.evaluate(gap) == 40, "inbox poll moved the conversation"
+    # ... and so must a look at another tab
+    tab("agy のテスト").click()
+    tab("スクロール確認").click()
+    assert history.evaluate(gap) == 40, "switching tabs moved the conversation"
 
-    # ⌘K Command Palette -> jump into Docs for project "app"
+
+def file_steps(page, base: str, artifacts: Path, project: Path) -> None:
+    """Search, files, slides, handwriting, commands, shell, changes, spaces, dragging and phone gestures."""
+    from playwright.sync_api import expect
+
+    sidebar, tabs, tab = sign_in(page, base)
+    current = tabs.locator('[aria-current="page"]')
+    (project / "hello.txt").write_text("hi\n")
+    button(page, "プロジェクトなしで新しいチャット", exact=False).click()
+    shown(page, "実行元").select_option("fake")
+    shown(page, "メッセージ").fill("短い相談")
+    button(page, "送信").click()
+    expect(page.get_by_text("こんにちは、世界")).to_be_visible()
+    expect(tab("短い相談")).to_have_count(1)
+
+    # Search (Ctrl+K) -> the project -> its files
     page.keyboard.press("Control+k")
-    palette = page.get_by_role("dialog", name="コマンドパレット")
-    expect(palette).to_be_visible()
-    page.screenshot(path=str(artifacts / "command-palette.png"))
-    palette.get_by_role("button", name="app", exact=False).first.click()
+    finder = page.get_by_role("dialog", name="検索・移動")
+    expect(finder.get_by_role("combobox")).to_be_focused()
+    page.screenshot(path=str(artifacts / "finder.png"))
+    page.keyboard.type("app")
+    finder.get_by_role("option", name="app main").click()
+    button(page, "ファイル 文書", exact=False).click()
 
-    # Code editor + Breadcrumb + Outline + AI Drawer
-    tree = page.get_by_role("complementary", name="ファイル一覧")
+    # Code editor + breadcrumb + outline + asking about a part in a new chat beside it
+    tree = page.get_by_role("complementary", name="ファイル一覧").filter(visible=True)
+    tree.get_by_role("button", name="README.md", exact=True).click()
     tree.get_by_role("button", name="main.py", exact=True).click()
-    expect(page.get_by_role("navigation", name="パンくず")).to_contain_text("main.py")
-    expect(page.locator(".cm-content")).to_contain_text("def greet")
-    page.get_by_role("tab", name="目次").click()
-    expect(page.get_by_role("button", name="def greet", exact=False)).to_be_visible()
-    page.get_by_role("button", name="AIに聞く", exact=False).click()
-    drawer = page.get_by_role("complementary", name="AI パネル")
-    expect(drawer).to_be_visible()
-    expect(drawer.get_by_text("最小文脈を添付", exact=False)).to_be_visible()
-    page.screenshot(path=str(artifacts / "workspace-os-desktop.png"))
-    drawer.get_by_role("button", name="AI パネルを閉じる").click()
+    expect(shown(page, "パンくず")).to_contain_text("main.py")
+    page.get_by_role("tab", name="目次").filter(visible=True).click()
+    expect(button(page, "def greet", exact=False)).to_be_visible()
+    button(page, "AIに聞く", exact=False).click()
+    context = shown(page, "一緒に送る内容")
+    expect(context).to_contain_text("main.py")
+    assert panes(page) == ["main.py", "新しいチャット"], panes(page)
+    page.screenshot(path=str(artifacts / "ask-ai.png"))
+    shown(page, "モード").get_by_role("radio", name="Chat", exact=True).click()
+    shown(page, "実行元").select_option("fake")
+    context.get_by_role("button", name="この範囲を説明").click()
+    expect(page.get_by_text("対象ファイル:", exact=False).filter(visible=True).first).to_be_visible()
+    expect(context).to_have_count(0)
+    page.keyboard.press("Alt+w")
+    tab("main.py").click()
+
+    # Unsaved edits: closing the tab asks first
+    page.locator(".cm-content").filter(visible=True).click()
+    page.keyboard.type("# edit")
+    expect(current.get_by_label("未保存")).to_be_visible()
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    page.keyboard.press("Alt+w")
+    expect(current).to_contain_text("main.py")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.keyboard.press("Alt+w")
+    expect(tab("main.py")).to_have_count(0)
+    assert "# edit" not in (project / "main.py").read_text()
 
     # PDF viewer (simple toolbar without zoom slider) + annotations + 1-page AI handoff
-    page.get_by_role("tab", name="ファイル").click()
+    page.keyboard.press("Alt+n")
+    button(page, "app").click()
+    button(page, "ファイル 文書", exact=False).click()
     tree.get_by_role("button", name="sample.pdf", exact=True).click()
-    expect(page.get_by_role("button", name="1頁をAIへ", exact=True)).to_be_visible()
+    expect(button(page, "1頁をAIへ")).to_be_visible()
     expect(page.get_by_label("PDF拡大率", exact=True)).to_have_count(0)
-    page.get_by_role("button", name="注釈", exact=True).click()
-    expect(page.get_by_role("button", name="蛍光ペン", exact=True)).to_be_visible()
+    button(page, "注釈").click()
+    expect(button(page, "蛍光ペン")).to_be_visible()
     page.screenshot(path=str(artifacts / "pdf-viewer.png"))
 
     # Slide presenter + audience window two-way page navigation
     tree.get_by_role("button", name="deck.md", exact=True).click()
-    page.get_by_role("button", name="発表", exact=True).click()
+    button(page, "発表").click()
     presenter = page.get_by_role("dialog", name="発表者ビュー")
     expect(presenter.locator("footer")).to_contain_text("1 / 2")
     with page.expect_popup() as popup:
@@ -333,10 +429,10 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     presenter.get_by_role("button", name="発表者ビューを閉じる").click()
 
     # Handwritten note (.ink.svg) without zoom/width sliders
-    page.get_by_role("button", name="新しい手書きノート").click()
-    canvas = page.get_by_label("手書きキャンバス", exact=True)
+    button(page, "新しい手書きノート").click()
+    canvas = shown(page, "手書きキャンバス")
     expect(canvas).to_be_visible()
-    page.get_by_label("線の太さ", exact=True).select_option("6")
+    shown(page, "線の太さ").select_option("6")
     expect(page.get_by_label("キャンバスの拡大率", exact=True)).to_have_count(0)
     box = canvas.bounding_box()
     assert box is not None
@@ -344,50 +440,89 @@ def steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.mouse.down()
     page.mouse.move(box["x"] + 220, box["y"] + 160)
     page.mouse.up()
-    page.get_by_role("button", name="保存", exact=True).click()
+    button(page, "保存").click()
     expect(page.get_by_label("未保存", exact=True)).to_have_count(0)
     page.screenshot(path=str(artifacts / "ink-note.png"))
 
-    # Scripts runner (0-token execution) & Git tab
-    page.get_by_role("tab", name="実行").click()
-    page.get_by_role("button", name="実行", exact=True).last.click()
+    # Commands (0-token execution), a shell, and the changes with their diff
+    views = shown(page, "app の表示")
+    views.get_by_role("button", name="コマンド").click()
+    button(page, "実行").last.click()
     expect(page.get_by_text("SMOKE_SCRIPT_OK")).to_be_visible()
-    page.get_by_role("tab", name="Git", exact=False).click()
-    expect(page.get_by_role("button", name="すべてステージ", exact=True)).to_be_visible()
+    views.get_by_role("button", name="端末").click()
+    button(page, "新しいシェル").first.click()
+    expect(page.get_by_role("status").filter(has_text="接続中", visible=True)).to_be_visible()
+    views.get_by_role("button", name="変更").click()
+    expect(button(page, "すべてステージ")).to_be_visible()
+    button(page, "hello.txt").click()
+    expect(page.get_by_role("region", name="差分").filter(visible=True)).to_contain_text("+hi")
+    page.screenshot(path=str(artifacts / "changes.png"))
 
-    # Mobile width check: direct AI/Docs/Settings bottom bar + InkNote swipe guard + swipe AI <-> Docs
+    # Spaces: add one, name it, move a tab there; the server keeps them for other devices
+    count = tabs.locator("li").count()
+    button(page, "スペースを追加").click()
+    name = shown(page, "スペースの名前")
+    name.fill("研究")
+    name.press("Enter")
+    expect(sidebar.get_by_role("heading", name="研究")).to_be_visible()
+    button(page, "スペース: マイスペース").click()
+    expect(tabs.locator("li")).to_have_count(count)
+    tab("変更").click(button="right")
+    page.get_by_role("menuitem", name="「研究」へ移す").click()
+    expect(tabs.locator("li")).to_have_count(count - 1)
+    button(page, "スペース: 研究").click()
+    expect(tab("変更")).to_have_count(1)
+    # A tab can be named; Escape leaves it alone and an empty name gives the automatic one back
+    for typed, key, result in (("見直し", "Enter", "見直し"), ("やめる", "Escape", "見直し"), ("", "Enter", "変更")):
+        (tab("見直し") if tab("見直し").count() else tab("変更")).click(button="right")
+        page.get_by_role("menuitem", name="名前を変更").click()
+        shown(page, "タブの名前").fill(typed)
+        page.keyboard.press(key)
+        expect(tab(result)).to_have_count(1)
+    # Drag a tab to the right edge of the pane: both are on the screen
+    tab("新しいタブ").first.click()
+    source = tab("変更").bounding_box()
+    page.mouse.move(source["x"] + 40, source["y"] + 10)
+    page.mouse.down()
+    page.mouse.move(700, 400, steps=6)
+    page.mouse.move(1400, 420, steps=6)
+    page.screenshot(path=str(artifacts / "drag-split.png"))
+    page.mouse.up()
+    expect(page.get_by_role("separator", name="分割の幅")).to_be_visible()
+    assert panes(page) == ["新しいタブ", "変更"], panes(page)
+    page.wait_for_timeout(1200)  # saved a moment after the last change
+    saved = page.evaluate("fetch('/api/spaces').then((r) => r.json())")
+    assert [item["name"] for item in saved["spaces"]] == ["マイスペース", "研究"], saved
+    page.reload()
+    expect(sidebar.get_by_role("heading", name="研究")).to_be_visible()
+    assert panes(page) == ["新しいタブ", "変更"], panes(page)
+
+    # Phone width: tab list, and swiping between tabs but never on the handwriting canvas
+    button(page, "スペース: マイスペース").click()
+    ink = tab("note-")
+    ink.click()
     page.set_viewport_size({"width": 390, "height": 844})
-    page.wait_for_timeout(200)
+    page.wait_for_timeout(300)
+    expect(canvas).to_be_visible()
     no_overflow(page)
-    page.screenshot(path=str(artifacts / "workspace-os-mobile.png"))
-
-    # Close file tree on mobile to reveal InkNote canvas and confirm swiping on it does NOT switch apps
-    page.get_by_role("button", name="ファイル一覧", exact=True).click()
-    expect(page.get_by_label("手書きキャンバス", exact=True)).to_be_visible()
-    page.evaluate("""() => {
-      const target = document.querySelector('[aria-label="手書きキャンバス"]');
-      const touch = (x, y) => new Touch({ identifier: 2, target, clientX: x, clientY: y, pageX: x, pageY: y });
-      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch(280, 300)], targetTouches: [touch(280, 300)], changedTouches: [touch(280, 300)] }));
-      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [touch(120, 305)], targetTouches: [touch(120, 305)], changedTouches: [touch(120, 305)] }));
-      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch(80, 305)] }));
-    }""")
-    expect(nav.get_by_role("button", name="文書", exact=True)).to_have_attribute("aria-current", "page")
-
-    # Swipe on AI -> Docs
-    nav.get_by_role("button", name="AI", exact=True).click()
-    expect(nav.get_by_role("button", name="AI", exact=True)).to_have_attribute("aria-current", "page")
-    page.evaluate("""() => {
-      const target = document.querySelector('main');
-      const touch = (x, y) => new Touch({ identifier: 1, target, clientX: x, clientY: y, pageX: x, pageY: y });
-      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch(300, 300)], targetTouches: [touch(300, 300)], changedTouches: [touch(300, 300)] }));
-      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [touch(180, 305)], targetTouches: [touch(180, 305)], changedTouches: [touch(180, 305)] }));
-      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch(100, 305)] }));
-    }""")
-    expect(nav.get_by_role("button", name="文書", exact=True)).to_have_attribute("aria-current", "page")
+    page.screenshot(path=str(artifacts / "ink-mobile.png"))
+    before = page.evaluate("location.hash")
+    swipe(page, '[aria-label="手書きキャンバス"]', 280, 80)
+    assert page.evaluate("location.hash") == before, "swiping on the canvas changed the tab"
+    button(page, "タブ（", exact=False).click()
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(artifacts / "tabs-mobile.png"))
+    tab("短い相談").click()
+    reply = page.get_by_text("こんにちは、世界").filter(visible=True)
+    expect(reply).to_be_visible()
+    swipe(page, "main", 300, 100)
+    expect(reply).to_have_count(0)
+    swipe(page, "main", 100, 300)
+    expect(reply).to_be_visible()
     no_overflow(page)
 
 
-def check(base: str, artifacts: Path, project: Path) -> None:
+def check(name: str, steps, base: str, artifacts: Path, project: Path) -> None:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -399,27 +534,14 @@ def check(base: str, artifacts: Path, project: Path) -> None:
         try:
             steps(page, base, artifacts, project)
         except Exception:
-            page.screenshot(path=str(artifacts / "failure.png"))
+            page.screenshot(path=str(artifacts / f"failure-{name}.png"))
             raise
         assert not errors, errors
         browser.close()
-    print(f"PASS: chat, code approvals (edit and command), reload, phone width; screenshots in {artifacts}")
 
 
-def main() -> None:
-    if len(sys.argv) > 1 and sys.argv[1] == "--serve":
-        serve(Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))
-        return
-    args = sys.argv[1:]
-    dist = ROOT / "web" / "dist"
-    if "--dist" in args:
-        index = args.index("--dist")
-        dist = Path(args[index + 1]).resolve()
-        del args[index:index + 2]
-    if not (dist / "index.html").is_file():
-        raise SystemExit(f"No built web app at {dist}: run scripts/check --ui, or build web/ first")
-    artifacts = Path(args[0] if args else "/tmp/omni-smoke").resolve()
-    artifacts.mkdir(parents=True, exist_ok=True)
+def run_part(name: str, steps, artifacts: Path, dist: Path) -> None:
+    """One part of the test with its own server and data, so the parts can run at the same time."""
     with tempfile.TemporaryDirectory(prefix="omni-smoke-") as temporary:
         folder = Path(temporary)
         project = folder / "projects" / "app"
@@ -447,7 +569,7 @@ def main() -> None:
             port = probe.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         env = {key: value for key, value in os.environ.items() if not key.startswith("OMNI_")}
-        with (artifacts / "server.log").open("w") as log:
+        with (artifacts / f"server-{name}.log").open("w") as log:
             server = subprocess.Popen(
                 ["uv", "run", "--locked", "python", str(Path(__file__).resolve()), "--serve", str(folder), str(port), str(dist)],
                 cwd=ROOT, env=env, stdout=log, stderr=log,
@@ -463,7 +585,7 @@ def main() -> None:
                         time.sleep(0.1)
                 else:
                     raise RuntimeError("Test server did not start")
-                check(base, artifacts, project)
+                check(name, steps, base, artifacts, project)
             finally:
                 server.terminate()
                 try:
@@ -471,6 +593,34 @@ def main() -> None:
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
+
+
+
+def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "--serve":
+        serve(Path(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))
+        return
+    args = sys.argv[1:]
+    dist = ROOT / "web" / "dist"
+    if "--dist" in args:
+        index = args.index("--dist")
+        dist = Path(args[index + 1]).resolve()
+        del args[index:index + 2]
+    if not (dist / "index.html").is_file():
+        raise SystemExit(f"No built web app at {dist}: run scripts/check --ui, or build web/ first")
+    artifacts = Path(args[0] if args else "/tmp/omni-smoke").resolve()
+    artifacts.mkdir(parents=True, exist_ok=True)
+    for old in artifacts.glob("failure*.png"):
+        old.unlink()
+    with ThreadPoolExecutor() as pool:
+        parts = {name: pool.submit(run_part, name, steps, artifacts, dist) for name, steps in (("work", work_steps), ("files", file_steps))}
+    failed = [name for name, part in parts.items() if part.exception()]
+    for name in failed:
+        print(f"--- {name}: see failure-{name}.png and server-{name}.log")
+        traceback.print_exception(parts[name].exception())
+    if failed:
+        raise SystemExit(1)
+    print(f"PASS: tabs, spaces, split panes, chat, code approvals, graph, files, reload, phone width; screenshots in {artifacts}")
 
 
 if __name__ == "__main__":

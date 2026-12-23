@@ -1,3 +1,4 @@
+import type { Space } from './spaces'
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser'
 
 export type PlanEntry = { content: string; status: 'pending' | 'in_progress' | 'completed'; priority?: string }
@@ -312,9 +313,13 @@ export type VerifyContractResponse = { enabled: boolean; contract: VerifyContrac
 
 export type WorkflowKind = 'verify-fix' | 'plan-code-review' | 'parallel-fanout'
 export type WorkflowStatus = 'pending' | 'running' | 'waiting_approval' | 'paused' | 'complete' | 'failed' | 'cancelled' | 'interrupted'
+export type GraphNode = { id: string; label: string; role: 'ai' | 'human' | 'system'; description: string; loop: boolean }
+export type GraphEdge = { from: string; to: string; label: string }
 export type WorkflowPreset = {
-  kind: WorkflowKind; name: string; description: string
-  supports_evaluator: boolean; supports_tasks: boolean; supports_worktree: boolean
+  kind: WorkflowKind; name: string; description: string; best_for: string
+  supports_evaluator: boolean; supports_tasks: boolean; supports_worktree: boolean; default_worktree: boolean
+  /** An edge to an earlier node is a way back */
+  graph: { nodes: GraphNode[]; edges: GraphEdge[] }
 }
 export type WorkflowGate = {
   node_id: string; title: string; prompt: string; preview: string
@@ -371,7 +376,7 @@ export type ScriptRunResult = {
   output: string; error_excerpt: string; truncated: boolean
 }
 
-/** Compact context handed from any app/view into the global AI panel to avoid wasting tokens. */
+/** Compact context handed from any view into a new chat beside it to avoid wasting tokens. */
 export type AiContextPack = {
   sourceLabel: string
   project: string | null
@@ -468,6 +473,9 @@ export const api = {
   mergeWorktree: (project: string) => request<{ ok: boolean }>('POST', `/api/projects/${projectPath(project)}/worktree-merge`),
   removeWorktree: (project: string) => request<{ ok: boolean }>('DELETE', `/api/projects/${projectPath(project)}/worktree`),
   terminal: (project: string) => request<{ enabled: boolean }>('GET', `/api/projects/${projectPath(project)}/terminal`),
+  spaces: () => request<{ revision: number; spaces: Space[] }>('GET', '/api/spaces'),
+  /** `revision` is the one the change is based on; 409 when another device saved a newer one */
+  saveSpaces: (revision: number, spaces: Space[]) => request<{ revision: number }>('PUT', '/api/spaces', { revision, spaces }),
   me: () => request<Me>('GET', '/api/auth/me'),
   passkeyRegisterOptions: (token?: string) =>
     request<{ challenge_id: string; options: PublicKeyCredentialCreationOptionsJSON }>('POST', '/api/auth/passkey/register/options', { token: token ?? null }),

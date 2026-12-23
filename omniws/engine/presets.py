@@ -12,30 +12,81 @@ from .graph import END, GateSpec, GraphSpec, NodeContext, NodeResult, NodeSpec
 from .harness import RunBudget, VerifyContract, VerifyResult
 from .loop import LoopBudget, LoopEvent, TurnOutcome, run_verify_fix_loop
 
+def _node(node_id: str, label: str, role: str, description: str, *, loop: bool = False) -> dict[str, Any]:
+    return {"id": node_id, "label": label, "role": role, "description": description, "loop": loop}
+
+
+# What the screen shows of each preset. `graph` mirrors the GraphSpec built below (tests keep the two in step):
+# roles are "ai" (a model works), "human" (waits for the user) and "system" (no tokens); an edge pointing to an
+# earlier node is a way back, and `loop` marks a node that repeats inside itself until the check passes.
 PRESET_CATALOG: list[dict[str, Any]] = [
     {
         "kind": "verify-fix",
-        "name": "自動検証ループ（Verify-Fix）",
-        "description": "実装後に 0 トークン検証コマンドを実行し、失敗抜粋だけで修正を繰り返します。",
+        "name": "実装して自動チェック",
+        "description": "実装したあと検証コマンドを動かし、通るまで自動で直します。",
+        "best_for": "小さな修正・バグ直し",
         "supports_evaluator": False,
         "supports_tasks": False,
         "supports_worktree": True,
+        "default_worktree": False,
+        "graph": {
+            "nodes": [
+                _node("worktree", "作業場所", "system", "作業するフォルダを用意します"),
+                _node("coder_verify", "実装と検証", "ai", "実装し、検証コマンドが通るまで直します", loop=True),
+            ],
+            "edges": [{"from": "worktree", "to": "coder_verify", "label": ""}],
+        },
     },
     {
         "kind": "plan-code-review",
-        "name": "計画 → 実装 → 別モデルレビュー",
-        "description": "計画承認・隔離 Worktree・Verify-Fix 実装・別モデル差分レビュー・最終承認を順に実行します。",
+        "name": "計画 → 実装 → レビュー",
+        "description": "先に計画を見せ、承認したら実装します。別のモデルが差分を確認し、最後にあなたが確かめます。",
+        "best_for": "機能の追加・大きめの変更",
         "supports_evaluator": True,
         "supports_tasks": False,
         "supports_worktree": True,
+        "default_worktree": True,
+        "graph": {
+            "nodes": [
+                _node("planner", "計画", "ai", "変更するファイルと手順をまとめます"),
+                _node("plan_gate", "計画の承認", "human", "計画を読んで、進めるか直すかを決めます"),
+                _node("worktree", "作業場所", "system", "作業するフォルダを用意します"),
+                _node("coder", "実装と検証", "ai", "計画どおりに実装し、検証コマンドが通るまで直します", loop=True),
+                _node("evaluator", "レビュー", "ai", "別のモデルが差分を確認します"),
+                _node("finish_gate", "最終確認", "human", "結果を見て、完了か追加修正かを決めます"),
+            ],
+            "edges": [
+                {"from": "planner", "to": "plan_gate", "label": ""},
+                {"from": "plan_gate", "to": "planner", "label": "計画を直す"},
+                {"from": "plan_gate", "to": "worktree", "label": ""},
+                {"from": "worktree", "to": "coder", "label": ""},
+                {"from": "coder", "to": "evaluator", "label": ""},
+                {"from": "evaluator", "to": "coder", "label": "要修正"},
+                {"from": "evaluator", "to": "finish_gate", "label": ""},
+                {"from": "finish_gate", "to": "coder", "label": "追加修正"},
+            ],
+        },
     },
     {
         "kind": "parallel-fanout",
-        "name": "並列分業（Fan-out / Fan-in）",
-        "description": "複数の独立タスクを同時上限付きで並列実行し、変更ファイルの競合チェック後に承認を求めます。",
+        "name": "並列で分担",
+        "description": "独立した作業を同時に進め、同じファイルを変えていないか確かめてから確認を求めます。",
+        "best_for": "互いに関係のない複数の作業",
         "supports_evaluator": False,
         "supports_tasks": True,
         "supports_worktree": True,
+        "default_worktree": True,
+        "graph": {
+            "nodes": [
+                _node("fanout", "並列で実装", "ai", "作業ごとに実装し、検証コマンドが通るまで直します", loop=True),
+                _node("aggregate", "結果の集約", "system", "結果をまとめ、変更の重なりを調べます"),
+                _node("finish_gate", "最終確認", "human", "結果を見て完了にします"),
+            ],
+            "edges": [
+                {"from": "fanout", "to": "aggregate", "label": ""},
+                {"from": "aggregate", "to": "finish_gate", "label": ""},
+            ],
+        },
     },
 ]
 
@@ -527,7 +578,7 @@ def build_parallel_fanout_graph(
                 work_project = source
                 wt_info = None
                 if use_worktree:
-                    wt_info = await runtime.create_worktree(source, f"{ctx.config.get('title') or 'fanout'}-{idx + 1}")
+                    wt_info = await runtime.create_worktree(source, f"{idx + 1}. {task_text.splitlines()[0][:80]}")
                     work_project = wt_info["project"]
                 ok, summary, usage, detail = await _run_coder_with_optional_verify(
                     runtime,

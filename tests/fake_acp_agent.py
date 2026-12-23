@@ -10,6 +10,7 @@ import sys
 pending: dict[int, dict] = {}
 next_id = 1000
 sessions: dict[str, str] = {}
+backlog: list[dict] = []  # requests of other sessions that arrived while one was waiting for an answer
 
 
 def send(message):
@@ -22,7 +23,7 @@ def update(session_id, payload):
 
 
 def ask(method, params):
-    """Calls the client and waits for its answer (answering client calls are not needed here)."""
+    """Calls the client and waits for its answer; requests that arrive meanwhile are handled afterwards."""
     global next_id
     next_id += 1
     send({"id": next_id, "method": method, "params": params})
@@ -30,7 +31,19 @@ def ask(method, params):
         message = json.loads(line)
         if message.get("id") == next_id and "method" not in message:
             return message
+        backlog.append(message)
     sys.exit(0)
+
+
+def incoming():
+    while True:
+        if backlog:
+            yield backlog.pop(0)
+            continue
+        line = sys.stdin.readline()
+        if not line:
+            return
+        yield json.loads(line)
 
 
 def prompt(request_id, params):
@@ -79,8 +92,7 @@ def main():
         with open(os.path.join(os.getcwd(), ".deleted-sessions"), "a") as log:
             log.write(sys.argv[3] + "\n")
         return
-    for line in sys.stdin:
-        message = json.loads(line)
+    for message in incoming():
         method, params, request_id = message.get("method"), message.get("params") or {}, message.get("id")
         if method == "initialize":
             send({"id": request_id, "result": {"protocolVersion": 1, "agentCapabilities": {

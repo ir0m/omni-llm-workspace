@@ -30,7 +30,6 @@ export function useSwipeNavigation(options: {
   onSwipeLeft: () => void
   onSwipeRight: () => void
   onEdgeLeft?: () => void
-  onEdgeRight?: () => void
 }) {
   const [hint, setHint] = useState<SwipeHint | null>(null)
   const gesture = useRef<{
@@ -63,10 +62,10 @@ export function useSwipeNavigation(options: {
     if (state.locked !== 'x') return
     const progress = Math.min(1, Math.abs(dx) / 80)
     if (dx > 18) {
-      const label = state.edge === 'left' && options.onEdgeLeft ? '一覧を開く' : options.leftLabel
+      const label = state.edge === 'left' && options.onEdgeLeft ? 'タブ一覧' : options.leftLabel
       setHint(label ? { direction: 'right', progress, label } : null)
     } else if (dx < -18) {
-      const label = state.edge === 'right' && options.onEdgeRight ? 'AI パネル' : options.rightLabel
+      const label = options.rightLabel
       setHint(label ? { direction: 'left', progress, label } : null)
     } else {
       setHint(null)
@@ -89,8 +88,7 @@ export function useSwipeNavigation(options: {
       if (state.edge === 'left' && options.onEdgeLeft) options.onEdgeLeft()
       else if (options.leftLabel) options.onSwipeRight()
     } else {
-      if (state.edge === 'right' && options.onEdgeRight) options.onEdgeRight()
-      else if (options.rightLabel) options.onSwipeLeft()
+      if (options.rightLabel) options.onSwipeLeft()
     }
   }
 
