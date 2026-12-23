@@ -141,3 +141,57 @@ class EnrollToken(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[int] = mapped_column(Integer)
     used_at: Mapped[int | None] = mapped_column(Integer, default=None)
+
+
+class WorkflowRun(Base):
+    """Durable state of a graph workflow; checkpoints survive server restarts and approval waits."""
+
+    __tablename__ = "workflow_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200), default="")
+    project: Mapped[str] = mapped_column(String(200), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
+    # pending | running | waiting_approval | paused | complete | failed | cancelled | interrupted
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    current_node: Mapped[str | None] = mapped_column(String(80), default=None)
+    step_seq: Mapped[int] = mapped_column(Integer, default=0)
+    state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    pending_gate: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    error: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+    updated_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+
+    steps: Mapped[list[WorkflowStep]] = relationship(
+        back_populates="workflow",
+        order_by="WorkflowStep.step_seq",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class WorkflowStep(Base):
+    """Executed node record with an idempotency key so resumed graphs never repeat side effects."""
+
+    __tablename__ = "workflow_steps"
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_workflow_steps_idempotency_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True
+    )
+    step_seq: Mapped[int] = mapped_column(Integer)
+    node_id: Mapped[str] = mapped_column(String(80))
+    node_type: Mapped[str] = mapped_column(String(40))
+    idempotency_key: Mapped[str] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(20))
+    summary: Mapped[str] = mapped_column(Text, default="")
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    started_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+    finished_at: Mapped[int | None] = mapped_column(Integer, default=None)
+
+    workflow: Mapped[WorkflowRun] = relationship(back_populates="steps")

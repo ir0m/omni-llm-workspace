@@ -45,11 +45,16 @@ def migrate(engine: Engine) -> None:
 
 
 def mark_interrupted(sessions: sessionmaker[Session]) -> None:
-    """Replies that were streaming when the server stopped can't continue."""
-    from .models import Conversation, Message
+    """Replies and running workflows active when the server stopped are marked interrupted."""
+    from .models import Conversation, Message, WorkflowRun
 
     with sessions.begin() as session:
         session.execute(update(Message).where(Message.status == "streaming").values(status="interrupted"))
+        session.execute(
+            update(WorkflowRun)
+            .where(WorkflowRun.status == "running")
+            .values(status="interrupted", updated_at=now_ms())
+        )
         for conversation in session.query(Conversation):
             if conversation.pending_inputs:
                 conversation.pending_inputs = [{**item, "status": "returned"} for item in conversation.pending_inputs]

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type ProjectList } from '../api'
+import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Draft, type Executor, type Inbox, type InboxApproval, type ProjectList } from '../api'
 import { APPS, AppRail, appFromHash, BottomNav, RAIL_WIDTH, type AppId } from './AppShell'
 import AiDrawer from './AiDrawer'
 import ChatView from './ChatView'
@@ -10,6 +10,7 @@ import { useBackClose } from '../backClose'
 import type { DocsTarget } from '../fileLinks'
 import SettingsDialog from './SettingsDialog'
 import Sidebar from './Sidebar'
+import WorkflowGateDialog from './WorkflowGateDialog'
 import { SIDEBAR, useWidth } from '../resize'
 import { useSwipeNavigation } from '../swipe'
 
@@ -82,10 +83,12 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const [docsOpened, setDocsOpened] = useState(docs)
   useEffect(() => { if (docs) setDocsOpened(true) }, [docs])
   const [approvals, setApprovals] = useState<Inbox['approvals']>([])
+  const [activeGate, setActiveGate] = useState<InboxApproval | null>(null)
   // A new conversation started from the capture button gets the keyboard at once
   const [focusNew, setFocusNew] = useState(false)
   useBackClose(drawerOpen, () => setDrawerOpen(false))
   useBackClose(settingsOpen, () => setSettingsOpen(false))
+  useBackClose(activeGate !== null, () => setActiveGate(null))
   const discoveringRef = useRef(false)
   const lastDiscovery = useRef(0)
 
@@ -327,6 +330,14 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           onResetWidth={sidebar.reset}
           onToggleHidden={() => setIncludeHidden((value) => !value)}
           onSelect={select}
+          onSelectApproval={(item) => {
+            if (item.workflow_id) {
+              setActiveGate(item)
+              setDrawerOpen(false)
+            } else {
+              select(item.conversation_id)
+            }
+          }}
           onNew={startNew}
           onChanged={refresh}
           onRefresh={() => { setError(null); refresh(); discover(true) }}
@@ -337,6 +348,8 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         />}
         {settingsOpen && <SettingsDialog executors={executors} onClose={() => setSettingsOpen(false)} onChanged={settingsChanged}
           onDiscover={() => discover(true)} onDeletedAll={() => { select(null); refresh() }} />}
+        {activeGate && <WorkflowGateDialog approval={activeGate} onClose={() => setActiveGate(null)}
+          onResolved={() => { void loadInbox(); loadProjects(); refresh() }} onError={handle} />}
         {docsOpened && <div className={docs ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
           <Suspense fallback={<p className="p-4 text-sm text-muted">文書を読み込み中…</p>}>
             <DocsView projects={projects} initialTarget={docsTarget} canEdit={!!config?.allow_file_edit} canCompile={!!config?.allow_compile}

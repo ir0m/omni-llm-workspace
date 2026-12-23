@@ -204,6 +204,11 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 - **並列作業（git worktree）**: Code の右パネルから任意ブランチを起点に独立フォルダとブランチを作成し、複数エージェントを並列稼働できます。Git で無視している `AGENTS.md` / `CLAUDE.md` / `CLAUDE.local.md` は作業フォルダへ自動コピーされます。
 - **永続マルチタブ端末**: Code の右パネルの「端末」タブで複数のシェルセッションを作成・切替できます。タブを切り替えてもサーバー側 PTY と直近 64 KiB のスクロールバックを維持し、明示的にタブの `×` で終了します（最大 8 本、`OMNI_ALLOW_TERMINAL` 無効化やサーバー停止時はプロセスグループごと確実に回収。リバースプロキシの WebSocket 転送が必要）。
 - **0トークン・スクリプトランナー**: Docs と Code の「実行」タブで、`scripts/`・`tools/`・`Makefile`・`package.json` のスクリプト自動検出と、サーバー共通の保存コマンドを **LLM トークンを一切使わず**実行できます（`OMNI_ALLOW_TERMINAL` ＋ `OMNI_SHELL_DENY` 適用）。失敗時はエラー抜粋だけを 1 クリックで AI パネルへ渡せます。
+- **自動実行ワークフロー（ハーネス・ループ・グラフ）**: Code の右パネル「自動実行」タブから、外部フレームワーク非依存の 3 つのワークフローを実行できます。
+  - **自動検証ループ（Verify-Fix）**: プロジェクトの検証コマンド（0 トークン）を自動実行し、失敗時のみエラー抜粋を再投入して修正を繰り返します（同一状態・同一エラー反復時はサーキットブレーカーで自動停止）。
+  - **計画 → 実装 → 別モデルレビュー**: 計画作成 → 人間承認（左サイドバーの「判断待ち」Inbox と連動）→ 隔離 Worktree → Verify-Fix 実装 → 別モデル・別コンテキストによる差分レビュー（要修正なら自動差戻し）→ 最終承認までをチェックポイント永続化付きで実行します。
+  - **並列分業（Fan-out / Fan-in）**: 複数タスクを同時上限（`OMNI_WORKFLOW_MAX_PARALLEL`）付きで並列 Worktree 実行し、変更ファイルの競合候補を集約して承認を求めます。
+  - チェックポイントは SQLite に保存されるため、サーバー再起動や承認待ちの後も途中から再開でき、完了済みノードの副作用（Worktree 作成など）を二重実行しません。
 
 ### サーバー共有ログと省トークン運用
 
@@ -304,8 +309,9 @@ scripts/check --ui   # 上記に加えて Playwright による PC/スマホ E2E�
 
 設計の全体像・レイヤー境界・不変条件は [ARCHITECTURE.md](ARCHITECTURE.md) を参照してください。
 
-- `omniws/api/`: HTTP / SSE / WebSocket API（`conversations.py`, `executors.py`, `projects.py`, `scripts.py`, `shared_log.py`, `terminals.py`, `settings.py` 等）
-- `omniws/engine/`: 外部フレームワーク非依存のオーケストレーション基盤（`harness.py`: 検証契約・状態ハッシュ・予算、`loop.py`: Verify-Fix / チェックリストループ）
+- `omniws/api/`: HTTP / SSE / WebSocket API（`conversations.py`, `executors.py`, `projects.py`, `scripts.py`, `shared_log.py`, `terminals.py`, `workflows.py`, `settings.py` 等）
+- `omniws/engine/`: 外部フレームワーク非依存のオーケストレーション基盤（`harness.py`: 検証契約・状態ハッシュ・予算、`loop.py`: Verify-Fix / チェックリストループ、`graph.py` / `presets.py`: 永続チェックポイント付き StateGraph と 3 種のプリセット）
+- `omniws/workflows.py`: SQLite チェックポイントストア・実行ランタイム・SSE 管理
 - `omniws/agents/`: CLI エージェント連携（`agy.py`, `claude.py`, `codex.py`, `opencode.py`, `policy.py`）
 - `omniws/providers/`: API・ローカル LLM 連携
 - `omniws/files.py` / `omniws/scripts_runner.py` / `omniws/shared_log.py`: ファイル/Git 操作・0トークン実行・サーバー共有ログ

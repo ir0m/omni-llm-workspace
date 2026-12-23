@@ -731,7 +731,7 @@ export default function ChatView(props: Props) {
         <UsageMeter executor={executor} />
       </div>
     </main>
-    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} onAskAi={props.onAskAi} onOpenFile={props.onOpenFile} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
+    {panelOpen && mode === 'code' && project && <ProjectPanel key={project} project={project} revision={panelRevision} others={props.sideWidth ?? 0} capabilities={config?.capabilities ?? []} executors={executors} onAskAi={props.onAskAi} onOpenFile={props.onOpenFile} onChanged={() => { props.onProjectsChanged(); onChanged() }} onClose={() => setPanelOpen(false)} />}
     </div>
   )
 }

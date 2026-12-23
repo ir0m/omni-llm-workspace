@@ -97,6 +97,7 @@ type Props = {
   onResetWidth: () => void
   onToggleHidden: () => void
   onSelect: (id: string | null) => void
+  onSelectApproval?: (item: InboxApproval) => void
   onNew: (draft: Draft) => void
   onChanged: () => void
   onRefresh: () => void
@@ -251,7 +252,7 @@ export default function Sidebar(props: Props) {
               {props.approvals.map((item) => (
                 <button
                   key={item.request_id}
-                  onClick={() => props.onSelect(item.conversation_id)}
+                  onClick={() => props.onSelectApproval ? props.onSelectApproval(item) : props.onSelect(item.conversation_id)}
                   className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-bg/70"
                 >
                   <span className="min-w-0 flex-1 truncate text-fg">{item.conversation_title || '無題の会話'}</span>

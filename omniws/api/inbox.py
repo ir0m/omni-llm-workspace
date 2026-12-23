@@ -44,4 +44,30 @@ async def inbox(request: Request):
                               "diff": (asked.diff or "")[:DIFF_PREVIEW] or None, "plan": (asked.plan or "")[:DIFF_PREVIEW] or None})
         if not pending:
             working.append(about)
+
+    workflows_mgr = getattr(state, "workflows", None)
+    if workflows_mgr is not None:
+        gates = await run_in_threadpool(workflows_mgr.waiting_gates)
+        for wf in gates:
+            gate = wf.pending_gate or {}
+            approvals.append({
+                "conversation_id": wf.conversation_id or "",
+                "conversation_title": f"[ワークフロー] {wf.title}",
+                "project": wf.project,
+                "mode": "code",
+                "run_id": wf.id,
+                "request_id": f"wf:{wf.id}:{wf.step_seq}",
+                "kind": "workflow_gate",
+                "title": str(gate.get("title") or wf.title),
+                "command": None,
+                "paths": [],
+                "outside_project": False,
+                "diff": None,
+                "plan": str(gate.get("preview") or "")[:DIFF_PREVIEW] or None,
+                "workflow_id": wf.id,
+                "workflow_kind": wf.kind,
+                "node_id": gate.get("node_id") or wf.current_node,
+                "gate_prompt": str(gate.get("prompt") or ""),
+                "gate_options": list(gate.get("options") or ["approve", "revise", "reject"]),
+            })
     return {"approvals": approvals, "working": working}

@@ -3,6 +3,19 @@
 Modules in this package stay pure Python and never import FastAPI, Starlette, or `omniws.api`.
 """
 
+from .graph import (
+    END,
+    CheckpointStore,
+    GateSpec,
+    GraphSpec,
+    MemoryCheckpointStore,
+    NodeContext,
+    NodeResult,
+    NodeSpec,
+    StateGraphRunner,
+    StepRecord,
+    WorkflowSnapshot,
+)
 from .harness import (
     VERIFY_CONTRACTS_KEY,
     BudgetExceededError,
@@ -29,8 +42,17 @@ from .loop import (
     run_checklist_loop,
     run_verify_fix_loop,
 )
+from .presets import (
+    PRESET_CATALOG,
+    ModelTarget,
+    WorkflowRuntime,
+    build_preset_graph,
+    parse_evaluator_verdict,
+)
 
 __all__ = [
+    "END",
+    "PRESET_CATALOG",
     "VERIFY_CONTRACTS_KEY",
     "BudgetExceededError",
     "BudgetTracker",
@@ -38,17 +60,31 @@ __all__ = [
     "ChecklistItem",
     "ChecklistProgress",
     "ChecklistResult",
+    "CheckpointStore",
+    "GateSpec",
+    "GraphSpec",
     "LoopBudget",
     "LoopEvent",
     "LoopResult",
+    "MemoryCheckpointStore",
+    "ModelTarget",
+    "NodeContext",
+    "NodeResult",
+    "NodeSpec",
     "RunBudget",
+    "StateGraphRunner",
+    "StepRecord",
     "TurnOutcome",
     "VerifyAttempt",
     "VerifyContract",
     "VerifyResult",
+    "WorkflowRuntime",
+    "WorkflowSnapshot",
     "build_checklist_prompt",
+    "build_preset_graph",
     "build_retry_prompt",
     "git_state_hash",
+    "parse_evaluator_verdict",
     "run_checklist_loop",
     "run_verify",
     "run_verify_fix_loop",

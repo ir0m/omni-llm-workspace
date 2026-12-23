@@ -302,8 +302,43 @@ export type InboxRun = { conversation_id: string; conversation_title: string; pr
 export type InboxApproval = InboxRun & {
   request_id: string; kind: string; title: string; command: string | null; paths: string[]; outside_project: boolean
   diff: string | null; plan: string | null
+  workflow_id?: string; workflow_kind?: WorkflowKind; node_id?: string; gate_prompt?: string
+  gate_options?: ('approve' | 'revise' | 'reject')[]
 }
 export type Inbox = { approvals: InboxApproval[]; working: InboxRun[] }
+
+export type VerifyContract = { command: string; timeout: number; rubric_path?: string | null }
+export type VerifyContractResponse = { enabled: boolean; contract: VerifyContract | null; suggested: VerifyContract | null }
+
+export type WorkflowKind = 'verify-fix' | 'plan-code-review' | 'parallel-fanout'
+export type WorkflowStatus = 'pending' | 'running' | 'waiting_approval' | 'paused' | 'complete' | 'failed' | 'cancelled' | 'interrupted'
+export type WorkflowPreset = {
+  kind: WorkflowKind; name: string; description: string
+  supports_evaluator: boolean; supports_tasks: boolean; supports_worktree: boolean
+}
+export type WorkflowGate = {
+  node_id: string; title: string; prompt: string; preview: string
+  options: ('approve' | 'revise' | 'reject')[]
+}
+export type WorkflowStep = {
+  step_seq: number; node_id: string; node_type: string; idempotency_key: string
+  status: string; summary: string; result?: Record<string, unknown> | null
+  usage?: Usage | null; started_at: number; finished_at?: number | null
+}
+export type WorkflowRun = {
+  id: string; kind: WorkflowKind; title: string; project: string; conversation_id: string | null
+  status: WorkflowStatus; current_node: string | null; step_seq: number
+  state: Record<string, unknown>; config: Record<string, unknown>
+  pending_gate: WorkflowGate | null; usage: Usage | null; error: ErrorInfo | null
+  created_at: number; updated_at: number; steps: WorkflowStep[]
+}
+export type WorkflowCreateInput = {
+  kind: WorkflowKind; project: string; title?: string; goal?: string; tasks?: string[]
+  coder: Target; planner?: Target | null; evaluator?: Target | null
+  verify_command?: string | null; verify_timeout?: number; max_attempts?: number
+  max_review_rounds?: number; max_parallel?: number; use_worktree?: boolean
+  approval_mode?: ApprovalMode | null; conversation_id?: string | null
+}
 
 export type SharedLogEntry = {
   id: string
@@ -575,6 +610,22 @@ export const api = {
   saveScript: (body: { name: string; command: string; project?: string | null }) =>
     request<SavedScript>('POST', '/api/scripts/saved', body),
   deleteSavedScript: (id: string) => request<{ ok: boolean }>('DELETE', `/api/scripts/saved/${encodeURIComponent(id)}`),
+  verifyContract: (project: string) =>
+    request<VerifyContractResponse>('GET', `/api/projects/${projectPath(project)}/verify-contract`),
+  saveVerifyContract: (project: string, body: { command: string | null; timeout?: number; rubric_path?: string | null }) =>
+    request<{ contract: VerifyContract | null }>('PUT', `/api/projects/${projectPath(project)}/verify-contract`, body),
+  workflowPresets: () => request<{ presets: WorkflowPreset[] }>('GET', '/api/workflows/presets'),
+  workflows: (project?: string) => {
+    const query = project ? `?${new URLSearchParams({ project })}` : ''
+    return request<{ workflows: WorkflowRun[] }>('GET', `/api/workflows${query}`)
+  },
+  workflow: (id: string) => request<WorkflowRun>('GET', `/api/workflows/${encodeURIComponent(id)}`),
+  createWorkflow: (body: WorkflowCreateInput) => request<WorkflowRun>('POST', '/api/workflows', body),
+  answerWorkflowGate: (id: string, decision: 'approve' | 'revise' | 'reject', comment = '') =>
+    request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/gate`, { decision, comment }),
+  resumeWorkflow: (id: string) => request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/resume`),
+  cancelWorkflow: (id: string) => request<{ cancelled: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/cancel`),
+  workflowEventsUrl: (id: string) => `/api/workflows/${encodeURIComponent(id)}/events`,
 }
 
 export const errorText: Record<string, string> = {
@@ -585,6 +636,7 @@ export const errorText: Record<string, string> = {
   bad_request: 'リクエストが受け付けられませんでした',
   network: '接続できませんでした',
   refused: '応答が拒否されました',
+  budget_exceeded: '安全上限に達したため停止しました',
   internal: 'アプリ内でエラーが起きました',
   unknown: 'エラーが起きました',
 }

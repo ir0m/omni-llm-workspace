@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, app_settings
-from .api import attachments, conversations, executors, inbox, inputs, projects, runs, scripts, sessions, shared_log, terminals, worktrees
+from .api import attachments, conversations, executors, inbox, inputs, projects, runs, scripts, sessions, shared_log, terminals, workflows as workflows_api, worktrees
 from .api import settings as settings_api
 from .auth import Auth, OriginCheck, SecurityHeaders, require_user
 from .auth import router as auth_router
@@ -26,6 +26,7 @@ from .agents.opencode import OpenCodeAgent
 from .providers.registry import Registry
 from .runs import RunManager
 from .external_sessions import ExternalSessions
+from .workflows import WorkflowManager
 
 WEB_DIST = ROOT / "web" / "dist"
 log = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await app.state.workflows.close_all()
             await terminals.close_all_sessions(app.state)
             try:
                 agents_to_close = [(name, agent) for name, agent in app.state.agents.items() if hasattr(agent, "close")]
@@ -108,6 +110,7 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
         "claude_code_api": ClaudeCodeAgent(settings, "api", claude_cli), "agy": AgyAgent(settings)}
     app.state.free_models = {}
     app.state.runs = RunManager()
+    app.state.workflows = WorkflowManager(app.state)
     app.state.terminals = set()
     app.state.worktree_lock = asyncio.Lock()
     app.state.external_sessions = ExternalSessions(app.state)
@@ -119,7 +122,7 @@ def create_app(settings: Settings | None = None, web_dist: Path = WEB_DIST, regi
     app.include_router(auth_router)
     signed_in = [Depends(require_user)]
     for router in (attachments.router, conversations.router, runs.router, executors.router, projects.router, scripts.router, sessions.router,
-                   shared_log.router, settings_api.router, inputs.router, terminals.router, worktrees.router, inbox.router):
+                   shared_log.router, settings_api.router, inputs.router, terminals.router, worktrees.router, workflows_api.router, inbox.router):
         app.include_router(router, dependencies=signed_in)
     app.include_router(terminals.ws_router)
     mount_web(app, web_dist)

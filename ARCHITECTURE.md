@@ -39,8 +39,10 @@ flowchart TD
    - 単一タスクをやり切るための自律制御。
    - **Verify-Fix ループ**: エージェント実行 → 0トークン検証 → 失敗時のみエラー抜粋を再投入。同一状態・同一エラーが続く場合はサーキットブレーカーで即停止する。
    - **Fresh-Context チェックリストループ**: 複数タスクを1件ずつフレッシュなコンテキスト（目標＋要約＋差分＋次の1項目）で消化し、完了ごとに外部チェックポイントへ保存して Context Rot を防ぐ。
-3. **Graph（`omniws/engine/graph.py` — 次フェーズ）**
-   - 複数エージェント・Worktree・人間承認（Inbox 統合）を永続ステート付き有向グラフで繋ぐ。
+3. **Graph（`omniws/engine/graph.py`, `omniws/engine/presets.py`）**
+   - 複数エージェント・Worktree・人間承認（Inbox 統合）を SQLite チェックポイント（`0010_workflows.py`）と冪等キー付き有向グラフで繋ぐ。
+   - 組み込みプリセット: `verify-fix`（自動検証ループ）、`plan-code-review`（計画承認 → Worktree → 実装＋検証 → 別モデル差分レビュー → 最終承認）、`parallel-fanout`（同時上限付き並列 Worktree 実行＋競合検出）。
+   - アプリ統合は `omniws/workflows.py` と `omniws/api/workflows.py` が担当し、グラフ層自体の Web 非依存を維持する。
 
 ## 3. 機械的に強制される不変条件
 
