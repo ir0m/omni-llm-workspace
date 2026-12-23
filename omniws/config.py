@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     omni_outside_write: Literal["mode", "ask", "deny"] = "mode"
     omni_shell_deny: str = "sudo,su,rm -rf /,rm -rf ~,mkfs,shutdown,reboot,git push --force,git push -f"
 
+    # Orchestration safety ceilings (0 = unlimited for per-run bounds).
+    omni_run_max_seconds: int = 0
+    omni_run_max_tokens: int = 0
+    omni_loop_max_attempts: int = 5
+    omni_workflow_max_parallel: int = 3
+
     @field_validator("omni_data_dir", "omni_projects_dir", mode="before")
     @classmethod
     def expand_home(cls, value: object) -> object:

@@ -20,6 +20,7 @@ from ..agents.base import Agent, Turn
 from ..agents.handover import build_prompt, turn_items
 from ..agents.opencode import FREE, PROVIDER_IDS, OpenCodeAgent
 from ..db import now_ms
+from ..engine.harness import RunBudget
 from .. import attachments as files
 from ..history import chat_history
 from ..models import AgentSession, Conversation, ExternalSession, Message
@@ -569,6 +570,8 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
                         {**item, "status": "returned"} if item["run_id"] == finished.id else item
                         for item in conversation.pending_inputs]
 
+    run_budget = RunBudget().effective(settings.omni_run_max_seconds, settings.omni_run_max_tokens)
+
     if agent is None:
         chat_request = ChatRequest(model=body.model, messages=prepared["history"], system=body.system, effort=body.effort,
                                    data_dir=settings.omni_data_dir, web_search=chat_web_search(provider, settings))
@@ -585,7 +588,8 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
                         yield update
 
             run = runs.start(conversation_id, reply_id, chat_stream_with_tools, save,
-                             decide=lambda permission: policy.decide_mcp(permission, rules, settings, always))
+                             decide=lambda permission: policy.decide_mcp(permission, rules, settings, always),
+                             budget=run_budget)
             run.rules = rules
             run.after_finish = after_finish
             return {"run_id": run.id, "user_message": prepared["user"], "assistant_message": prepared["reply"]}
@@ -593,7 +597,7 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
         def chat_stream(run: Run):
             return provider.stream(chat_request, model_info)
 
-        run = runs.start(conversation_id, reply_id, chat_stream, save)
+        run = runs.start(conversation_id, reply_id, chat_stream, save, budget=run_budget)
         run.after_finish = after_finish
         return {"run_id": run.id, "user_message": prepared["user"], "assistant_message": prepared["reply"]}
 
@@ -651,7 +655,7 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
 
     if not prepared["temporary"]:
         send_token = external_sessions.begin_send(agent.id, cwd)
-    run = runs.start(conversation_id, reply_id, agent_stream, save, decide=decide)
+    run = runs.start(conversation_id, reply_id, agent_stream, save, decide=decide, budget=run_budget)
     run.after_finish = after_finish
     run.rules = rules
     return {"run_id": run.id, "user_message": prepared["user"], "assistant_message": prepared["reply"]}

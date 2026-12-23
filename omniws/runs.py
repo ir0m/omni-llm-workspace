@@ -19,6 +19,7 @@ from typing import Any
 
 from . import blocks
 from .agents.base import Decision, PermissionRequest, Steer
+from .engine.harness import BudgetExceededError, BudgetTracker, RunBudget
 from .events import Update
 from .providers.base import ProviderError
 
@@ -50,6 +51,7 @@ class Run:
     accepting_input: bool = True
     input_receipts: dict[str, dict] = field(default_factory=dict)
     after_finish: Callable[[Run], Awaitable[None]] | None = None
+    budget: RunBudget | None = None
     events_complete: bool = False
 
     def set_steer(self, handler: Steer | None) -> None:
@@ -104,9 +106,11 @@ class RunManager:
                      if run.conversation_id == conversation_id and not run.done), None)
 
     def start(self, conversation_id: str, message_id: str, stream: StreamFactory, save: SaveReply,
-              decide: Decide | None = None) -> Run:
+              decide: Decide | None = None, budget: RunBudget | None = None) -> Run:
         self._forget_old()
-        run = Run(id=str(uuid.uuid4()), conversation_id=conversation_id, message_id=message_id, decide=decide)
+        effective_budget = budget.normalized() if budget and budget.active() else None
+        run = Run(id=str(uuid.uuid4()), conversation_id=conversation_id, message_id=message_id,
+                  decide=decide, budget=effective_budget)
         self.runs[run.id] = run
         run.task = asyncio.create_task(self._execute(run, stream, save))
         return run
@@ -165,10 +169,37 @@ class RunManager:
             original_emit(name, data)
 
         run.emit = emit  # type: ignore[method-assign]
+        tracker = BudgetTracker(run.budget) if run.budget and run.budget.active() else None
+        iterator = stream(run).__aiter__()
         try:
-            async for update in stream(run):
+            while True:
+                if tracker is not None:
+                    violation = tracker.check_elapsed()
+                    if violation is not None:
+                        raise BudgetExceededError(violation)
+                    remaining = tracker.remaining_seconds()
+                    if remaining is not None:
+                        try:
+                            update = await asyncio.wait_for(iterator.__anext__(), timeout=max(0.0, remaining))
+                        except TimeoutError as exc:
+                            timeout_violation = tracker.check_elapsed()
+                            if timeout_violation is None:
+                                timeout_violation = BudgetTracker(run.budget, started_at=0.0).check_elapsed()
+                            assert timeout_violation is not None
+                            raise BudgetExceededError(timeout_violation) from exc
+                    else:
+                        update = await iterator.__anext__()
+                else:
+                    update = await iterator.__anext__()
                 run.emit("update", update)
+                if tracker is not None:
+                    violation = tracker.observe_update(update, usage)
+                    if violation is not None:
+                        raise BudgetExceededError(violation)
+        except StopAsyncIteration:
             status = "complete"
+        except BudgetExceededError as exc:
+            status, error = "error", exc.violation.to_error_dict()
         except asyncio.CancelledError:
             status = "cancelled"
         except ProviderError as exc:
@@ -176,6 +207,13 @@ class RunManager:
         except Exception as exc:  # a bug or an unexpected reply; keep what arrived
             log.exception("run %s failed", run.id)
             status, error = "error", {"code": "internal", "message": type(exc).__name__}
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception:
+                    pass
         for _request, future in list(run.pending.values()):
             future.cancel()
         async with run.input_lock:
