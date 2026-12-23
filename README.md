@@ -1,94 +1,145 @@
-# OmniLLMWorkspace
+<div align="center">
 
-自分のサーバーで動かす、**AI 中心の個人ワークスペース OS** です。Tailnet（Tailscale Serve など）越しに、Mac・スマホ・ブラウザのどこからでも同じ環境へアクセスでき、API・サブスクリプション CLI・ローカル LLM を 1 つの画面で使い分けられます。
+<img src="assets/banner.webp" alt="OmniLLMWorkspace — すべての AI と、すべての作業を、ひとつの画面に。" width="100%">
 
-- **スペースとタブ**: プロジェクト・チャット・グラフ・ファイル（コード・文書・PDF）・変更・端末・コマンドを、ブラウザのようにタブで開き、画面を分割して並べられます。タブはスペースにまとめ、別のプロジェクトのタブも同じスペースに入れられます。
-- **AI（Chat / Code）**: 複数のモデル・エージェントを切り替えながら会話・実装を行います。返答内のファイルリンク（`file://`・相対パス・行番号 `#L10-L20`・見出し・PDF ページ `#page=3`）やツール履歴から、該当箇所を横に開けます。
-- **グラフ**: 計画 → 実装 → 自動チェック → レビューの流れや、複数の作業の並列実行を任せ、図で進み具合を見ながら要所だけ判断できます。
-- **ファイル**: コードエディタ・PDF ビューア（注釈付き）・手書きノート（`.ink.svg`）・Markdown/Obsidian ノート・Typst/LaTeX・スライド発表・ファイル管理をまとめて扱えます。
-- **設定（Settings）**: `.env` を上限とする権限管理・アカウント/CLI 使用率・MCP ツール・入力設定を管理します。
-- **検索（`⌘K` / `Ctrl+K`）**: 開いているタブ・プロジェクト・チャット・ファイルへ、どこからでも移動できます。
+<br>
 
-利用者が 1 人のセルフホスト（ログインはパスキー）を前提にしています。
+<img src="https://img.shields.io/badge/Python_3.12%2B-4f46e5?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
+<img src="https://img.shields.io/badge/FastAPI-0f766e?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
+<img src="https://img.shields.io/badge/React_19-0369a1?style=flat-square&logo=react&logoColor=white" alt="React 19">
+<img src="https://img.shields.io/badge/SQLite-334155?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite">
+<img src="https://img.shields.io/badge/license-MIT-7c3aed?style=flat-square" alt="MIT License">
 
-![チャットの返答にあるリンクから、ファイルを横に開いた画面](assets/screenshots/chat.png)
+[**見る**](#見る) · [**セットアップ**](#セットアップ) · [**設定**](#設定) · [**機能の詳細**](#機能の詳細) · [**運用**](#運用) · [**開発**](#開発テスト)
 
-## 目次
+</div>
 
-- [主な機能](#主な機能)
-- [画面イメージ](#画面イメージ)
-- [セットアップ（必要なもの・インストール・起動）](#セットアップ)
-- [設定（.env・サブスクリプション・権限）](#設定)
-- [使い方](#使い方)
-- [機能ガイド](#機能ガイド)
-  - [AI・会話（実行元・音声入力・添付・要約・MCP）](#ai会話)
-  - [文書（コード・PDF・手書きノート・Markdown・スライド・Typst/LaTeX）](#文書docs)
-  - [ファイル管理・Git・永続シェル・0トークン自動化](#ファイル管理git永続シェル0トークン自動化)
-  - [サーバー共有ログと省トークン運用](#サーバー共有ログと省トークン運用)
-- [運用（常駐・更新・バックアップ・困ったとき）](#運用)
-- [開発・テスト](#開発テスト)
+<br>
 
----
+自分のサーバーで動かす、利用者 1 人のための AI ワークスペースです。Claude・Codex・Gemini・ローカル LLM と、コード・文書・端末・Git を、ブラウザのようなタブと分割画面で並べて使えます。PC でもスマホでも、続きから。
 
-## 主な機能
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/hero.webp"><img src="assets/screenshots/light/hero.webp" alt="チャット、コード、端末を並べた画面"></picture>
 
-| 領域 | できること |
+| | |
 |---|---|
-| **スペース・タブ・画面分割** | プロジェクトを選ぶところから始まり、使う画面をタブで開きます。タブは並べ替え・改名・別スペースへの移動ができ、ドラッグで最大 4 つまで並べられます。配置はサーバーに保存され、別の端末でも続きから使えます。 |
-| **ファイルリンク連携** | AI の返答やツール履歴のファイルリンク（`file://`・相対パス・`#L10-L20`・`:42`・`#見出し`・`#page=2`）をクリックすると、チャットの横に対象ファイルの該当行・ページを開きます。 |
-| **実行元の切り替え** | Anthropic / OpenAI / Gemini / OpenRouter の API、Ollama などのローカル LLM、Codex（ChatGPT）、Claude Code（サブスク／API）、Antigravity CLI（`agy`）、OpenCode に対応。実行元ごとにモデルと思考の深さ（effort）を選べます。 |
-| **使用率・トークン可視化** | Codex・Claude Code・Antigravity（`agy`）のサブスクリプション使用率メーターと、返答ごとのトークン使用量（入力・出力・キャッシュ・推論・文脈使用率）を表示します。 |
-| **「AIに聞く」と検索** | 選択行・PDF の表示中 1 ページ・手書き画像・コマンドの失敗末尾など**最小文脈だけ**を、横に開いたチャットへ渡せます。`⌘K`（`Ctrl+K`）でタブ・プロジェクト・チャット・ファイルを横断検索できます。 |
-| **コード・PDF・手書きノート** | 20 言語以上のシンタックスハイライト・目次ジャンプ・タブごとの編集、PDF のズーム／検索／非破壊注釈（`.pdf.annot.json`）、筆圧・パームリジェクション対応の手書きノート（`.ink.svg`）、Markdown/Obsidian ノート、Typst/LaTeX コンパイル、Marp スライド発表に対応します。 |
-| **ファイル管理・Git デフォルト** | ドラッグ＆ドロップでのアップロード・ダウンロード・複製・移動、0 トークン横断検索、新規プロジェクトの Git 既定化、既存フォルダのワンクリック Git 初期化・ステージ・コミット・履歴・差分確認ができます。 |
-| **永続シェル・0トークン自動化** | 画面を閉じても維持される永続端末と、`scripts/`・`tools/`・`Makefile`・`package.json` や保存コマンドを LLM トークン消費なしで実行できるスクリプトランナーを備えています。 |
-| **サーバー共有ログ** | 全セッション・エージェント・スクリプト・Git 操作の結果と手動の「学び／判断／メモ」をサーバー全体で共有し、別セッションでの重複調査を防ぎます。 |
-| **安全設計・承認** | パスキー認証、`.env` を上限とする権限管理、コマンド実行・編集・プロジェクト外アクセス・計画モードの承認フロー、秘密情報（`.env`・鍵ファイル・`.git`）の保護を備えています。 |
+| **どの AI でも** | API・サブスクリプションの CLI・ローカル LLM を、同じ画面で切り替え |
+| **並べて使う** | スペースとタブ、最大 4 分割、全画面。閉じたタブも、分割も、元に戻せる |
+| **任せて、要所で決める** | 計画 → 実装 → 自動チェック → レビューを図で追い、承認の所だけ判断 |
+| **文書まで一か所で** | Markdown・Typst・LaTeX・PDF・手書き・スライド |
+| **手元に置く** | データは自分のサーバーに保存。パスキー認証と、`.env` を上限にした権限 |
 
----
+## 見る
 
-## 画面イメージ
+<sub>デモ用のデータとモデルで撮影しています。GitHub の表示に合わせて、明るい画面と暗い画面が切り替わります。</sub>
 
-デモ用のデータとモデルで撮影した画面例です。
+### AI に任せる
 
-**検索（新しいタブ）**: プロジェクトを選ぶと、そのプロジェクトのチャット・グラフ・ファイル・変更・端末・コマンドへ進めます。
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/graph.webp"><img src="assets/screenshots/light/graph.webp" alt="グラフ: 実装計画の承認を待っている画面"></picture>
 
-![検索: プロジェクトの一覧と最近のチャット](assets/screenshots/home.png)
+**グラフ** — いまどこまで進んだかが図でわかり、判断が必要な所で止まります。再起動しても続きから再開します。
 
-**Code**: エージェントの作業計画・編集・コマンド実行を会話内に表示し、承認レベルを切り替えられます。
+<table>
+<tr>
+<td width="50%" valign="top">
 
-![Code: エージェントが関数を追加し、テストを実行した会話](assets/screenshots/code.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/approval.webp"><img src="assets/screenshots/light/approval.webp" alt="エージェントの編集を差分で確認する画面"></picture>
 
-**グラフ**: いまどこまで進んだかを図で示し、あなたの判断が必要な所で止まります。
+<b>変更は、差分を見てから</b><br>編集もコマンドも、許可するまで実行されません。承認の細かさは選べます。
 
-![グラフ: 実装計画の承認を待っている画面](assets/screenshots/graph.png)
+</td>
+<td width="50%" valign="top">
 
-<details>
-<summary>その他の画面スクリーンショット（ファイル・手書きノート・設定・スマホ）</summary>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/code.webp"><img src="assets/screenshots/light/code.webp" alt="エージェントが実装とテストを終えた会話"></picture>
 
-**ファイル（Typst / LaTeX）**: 編集と同時にサーバーでコンパイルし、横に PDF をプレビューします。
+<b>計画・編集・テストをひと続きに</b><br>エージェントの作業が会話に残り、変えた行をすぐ横に開けます。
 
-![ファイル: Typstの文書を編集し、横にコンパイルしたPDFを表示した画面](assets/screenshots/docs-typst.png)
+</td>
+</tr>
+</table>
 
-**ファイル（Markdown / Obsidian ノート）**: パンくずナビ・wikilink・callout・数式（KaTeX）・Mermaid 図を含めてプレビューし、「AIに聞く」でチャットへ渡せます。
+### 書く・描く・発表する
 
-![ファイル: Obsidian形式のノートを編集し、calloutや数式、図をプレビューした画面](assets/screenshots/docs-notes.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/typst.webp"><img src="assets/screenshots/light/typst.webp" alt="Typst の原稿とコンパイルした PDF を並べた画面"></picture>
 
-**ファイル（手書きノート `.ink.svg`）**: ペン・蛍光ペン・消しゴム・太さ・用紙を切り替えてベクター手書きでき、「手書きをAIへ」で清書を依頼できます。
+**Typst / LaTeX** — 保存するたびにコンパイルし、PDF と行番号つきの診断を横に表示します。
 
-![ファイル: 方眼紙に手書き図形を描く画面](assets/screenshots/docs-ink.png)
+<table>
+<tr>
+<td width="50%" valign="top">
 
-**設定**: `.env` の値を上限として、アカウント・CLI 使用率や権限・入力設定を管理します。
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/notes.webp"><img src="assets/screenshots/light/notes.webp" alt="数式と図を含む Markdown ノートの画面"></picture>
 
-![設定: アカウント・CLI使用率と権限・設定を管理する画面](assets/screenshots/settings.png)
+<b>つながるノート</b><br>Obsidian 形式のリンク・callout・数式・Mermaid 図・バックリンク。
 
-**スマホ**: 下端バー（`タブ / 検索 / 新しいタブ / 設定`）と左右スワイプで、同じタブを 1 つずつ表示します。
+</td>
+<td width="50%" valign="top">
 
-<img src="assets/screenshots/mobile.png" alt="スマホ画面" width="320">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/ink.webp"><img src="assets/screenshots/light/ink.webp" alt="方眼紙に軌道の図を描いた手書きノート"></picture>
 
-</details>
+<b>手書きノート</b><br>筆圧に対応し、SVG で保存。描いた図をそのまま AI に渡せます。
 
----
+</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/slides.webp"><img src="assets/screenshots/light/slides.webp" alt="現在と次のスライド、ノートが並ぶ発表者ビュー"></picture>
+
+<b>発表者ビュー</b><br>次のスライド・ノート・タイマー。投影画面とは双方向に同期します。
+
+</td>
+<td width="50%" valign="top">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/changes.webp"><img src="assets/screenshots/light/changes.webp" alt="変更の一覧と差分の画面"></picture>
+
+<b>変更とコミット</b><br>差分を見て、ステージして、コミットするまで。
+
+</td>
+</tr>
+</table>
+
+### どこからでも
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/home.webp"><img src="assets/screenshots/light/home.webp" alt="プロジェクトと最近のチャットの一覧"></picture>
+
+<b>プロジェクトから始める</b><br>チャット・グラフ・ファイル・端末が、プロジェクトごとにまとまります。
+
+</td>
+<td width="50%" valign="top">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/search.webp"><img src="assets/screenshots/light/search.webp" alt="タブやチャットを横断検索する画面"></picture>
+
+<b>ひとつの検索で移動</b><br>タブ・プロジェクト・チャット・ファイルへ <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd>。
+
+</td>
+</tr>
+</table>
+
+<img src="assets/screenshots/mobile.webp" alt="スマホで会話、承認、タブの一覧を表示した 3 つの画面" width="100%">
+
+**スマホ** — 同じスペースとタブを、片手で。外出先から承認もできます。
+
+## しくみ
+
+```mermaid
+flowchart LR
+  B["ブラウザ<br/>PC・スマホ"] -- "HTTPS / SSE / WebSocket" --> S["OmniLLMWorkspace<br/>FastAPI"]
+  S --> E["グラフエンジン<br/>検証・承認・再開"]
+  S --> A["エージェント CLI<br/>Claude Code・Codex<br/>Antigravity・OpenCode"]
+  S --> P["API・ローカル LLM<br/>Anthropic・OpenAI・Gemini<br/>OpenRouter・Ollama"]
+  E --> A
+  E --> P
+  S --> D[("SQLite")]
+  S --> F["プロジェクト<br/>ファイル・Git・端末"]
+  A --> F
+```
 
 ## セットアップ
 
@@ -128,8 +179,6 @@ uv run python -m omniws passkey-link
 
 表示された URL を登録したい端末で開いてパスキーを作成します。以後はサイドバー下の鍵アイコンから追加・削除できます。
 
----
-
 ## 設定
 
 環境設定は `.env` に記述します（全項目は [.env.example](.env.example) を参照）。環境変数は `.env` より優先され、`.env` の変更はサーバー再起動で反映されます。設定画面で変更した権限や既定モデルは DB に保存され、`.env` の上限を超えて緩めることはできません。
@@ -167,38 +216,22 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 
 ※ `.env` などの秘密情報・鍵ファイル・`.git` 内・アプリデータは `auto` 以外では常に確認され、Docs からは閲覧・編集・検索・削除できません。
 
----
+## 機能の詳細
 
-## 使い方
+<details>
+<summary><b>画面・タブ・分割</b></summary>
 
-1. **プロジェクトを選ぶ**: 「新しいタブ」（`Alt+N`）を開くと、ブラウザの検索のようにプロジェクトとチャットの一覧が出ます。プロジェクトを選ぶと、その中の画面を選べます。
-2. **目的に合う画面を開く**
+- **配置**: 別のプロジェクトのタブも同じスペースに入れられ、配置はサーバーに保存して端末間で同期します。画面の分割は PC の幅で最大 4 つです。
+- **元に戻す**: タブを閉じる・分割・移動は、直近 30 回まで取り消せます。タブごとに「戻る」「進む」の履歴を持ちます（どちらも画面を読み込み直すと消えます）。
+- **全画面**: 1 つの画面だけをウィンドウと画面全体に広げます。
+- **未保存の変更**: タブを閉じる・別のファイルへ移るときは、破棄してよいかを確認します。
 
-   | 画面 | 使うとき |
-   |---|---|
-   | チャット | 相談する・作業を 1 つずつ頼む |
-   | グラフ | 計画・実装・チェックを自動で進める、複数の作業を並列で任せる |
-   | ファイル | 文書・コード・PDF を開いて編集する |
-   | 変更 | 差分を確かめてコミットする |
-   | 端末 / コマンド | シェルを使う / テストなど決まったコマンドを実行する |
+</details>
 
-   画面の右上のボタンで、同じプロジェクトの別の画面へ移れます。`Ctrl`/`⌘` を押しながら（または中央ボタンで）選ぶと、新しいタブに開きます。
-3. **並べる**: タブを画面の端へドラッグするか、右上の分割ボタン（右 `Alt+S`・下 `Alt+Shift+S`）で並べます（最大 4 つ）。境界はドラッグまたは矢印キーで動かせます。
-4. **整理する**: 左下の `+` でスペースを追加し、名前と色を付けられます。タブは `…`（または右クリック）から改名・別スペースへの移動ができ（名前はダブルクリックでも変更でき、空にすると自動の名前に戻ります）、ドラッグで並べ替えられます。別のプロジェクトのタブも同じスペースに入れられます。
+<details>
+<summary><b>AI・会話</b></summary>
 
-- **移動のキー**: `⌘K` / `Ctrl+K`（検索）、`Alt+1`〜`9`（タブ）、`Alt+N`（新しいタブ）、`Alt+W`（閉じる）。ブラウザの「戻る」「進む」も使えます。
-- **判断待ち**: エージェントの承認やグラフの判断が必要になると、左上の「判断待ち」と該当タブに印が出ます。
-- **保存していない変更**: タブを閉じるときや別のファイルへ移るときは、破棄してよいかを確認します。
-- **スマホ**: 「タブ」でスペースとタブの一覧、左右スワイプで隣のタブへ移ります。画面の分割は PC の幅だけです。
-- **会話のスクロール**: 末尾付近では生成中の返答に合わせて自動でスクロールします。過去の部分を読んでいるときは、その位置を保ちます。
-
----
-
-## 機能ガイド
-
-### AI・会話
-
-- **操作と継続**: PC は Enter で送信（変換中は送信しない）・Shift+Enter で改行、タッチ端末は送信ボタンで送信します。応答中も追加指示を送れ、画面を閉じてもサーバー上で処理が続きます。入力途中はブラウザに自動保存されます。
+- **継続**: 応答中も追加指示を送れ、画面を閉じてもサーバー上で処理が続きます。入力途中はブラウザに自動保存されます。
 - **一時チャット**: CLI 側に履歴やメモリを残さないモードです（アプリ内の一覧には保存されます）。
 - **音声入力**: メッセージ欄で**スペース長押し**（初期値 400ms、設定の「入力」で端末ごとに調整・試し打ち可）またはマイクボタンで音声入力できます（ブラウザの Web Speech API を使用。HTTPS/localhost 必須、日本語/English/中文/한국어対応）。
 - **Web 検索**: Chat の Claude API・Claude Code・Codex で既定有効（`OMNI_CHAT_WEB_SEARCH=false` で無効化）。
@@ -211,34 +244,43 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 - **引き継ぎ要約とコンテキスト圧縮**: 入力欄上の「コンテキスト」から、実行元をまたいで使える**共通要約**の作成・更新（直近 3 往復は原文保持）や、各実行元固有の圧縮を実行できます。
 - **MCP ツール**: `OMNI_ALLOW_MCP=true`（ローカル stdio はさらに `OMNI_ALLOW_MCP_STDIO=true`）で設定画面から追加できます。環境変数・ヘッダーは暗号化保存され、ツール実行ごとに承認を確認します。
 
-### 文書（Docs）
+</details>
 
-プロジェクトの「ファイル」で以下の作業を行えます（`Ctrl+S` / `⌘S` で保存、外部変更との衝突時は「読み込み直す／上書き保存」を確認）。
+<details>
+<summary><b>文書（Docs）</b></summary>
+
+読み込んだ後にファイルが外部で変わっていた場合は、保存前に「読み込み直す／上書き保存」を確認します。
 
 - **多言語コードエディタ**: Python / TypeScript / JavaScript / JSON / Shell / C / C++ / Java / Kotlin / Rust / Go / YAML / TOML / CSS / HTML / XML / SQL / Diff / Dockerfile / TeX / Markdown に対応。見出し・関数一覧の「目次」、選択範囲（またはカーソル前後 ±40 行）だけを横のチャットへ渡す「AIに聞く」ボタンを備えています。
 - **PDF ビューア＆非破壊注釈**: ページ番号移動・ズーム（50%〜250%）・90°回転・目次（Outline）・PDF 内テキスト検索に対応。蛍光ペン／ペン／消しゴムの注釈は元 PDF を書き換えずに隣接する `<ファイル名>.pdf.annot.json` へ保存します。「N頁をAIへ」ボタンで表示中 1 ページのみテキスト抽出（スキャン PDF は 1 ページ PNG 化）して横のチャットへ渡せます。
-- **手書きノート（`.ink.svg`）**: ファイル一覧のペンアイコンから作成できます。Pointer Events による筆圧対応ベクター描画、タッチ無視の「ペン専用」モード（パームリジェクション）、ペン／蛍光ペン／消しゴム、5 色・太さ・方眼／罫線／無地、Undo/Redo、複数ページ、ズームに対応。Git 管理しやすい純粋な SVG として保存され、「手書きをAIへ」から Typst / Markdown への清書を 1 クリックで依頼できます。
+- **手書きノート（`.ink.svg`）**: Pointer Events による筆圧対応ベクター描画、タッチ無視の「ペン専用」モード（パームリジェクション）、ペン／蛍光ペン／消しゴム、5 色・太さ・方眼／罫線／無地、Undo/Redo、複数ページ、ズームに対応。Git 管理しやすい純粋な SVG として保存され、「手書きをAIへ」から Typst / Markdown への清書を 1 クリックで依頼できます。
 - **Markdown・Obsidian ノート**: `[[ノート]]` / `![[埋め込み]]`、補完、callout、KaTeX 数式、Mermaid 図、ノート検索、バックリンクに対応（`.obsidian` プラグインや Dataview は対象外）。
 - **画像・SVG**: PNG / JPEG / GIF / WebP / AVIF / BMP / ICO（32 MiB まで）および SVG のライブプレビュー（スクリプト実行はサンドボックスで禁止）。
 - **Typst・LaTeX コンパイル**: `.typ` / `.tex` を保存時に自動コンパイルして横に PDF と行番号つき診断を表示します（Linux Landlock + seccomp 隔離、入力 128 MiB / PDF 64 MiB / メモリ 2 GiB / 120 秒上限）。
 - **スライドと発表**: `marp: true` の Markdown・PDF・生成 PDF から発表者ビュー（現在/次スライド・ノート・タイマー・投影ウィンドウ双方向同期・暗転 `B`・全画面 `F`）を開けます。投影用の画面側からもキーボード（矢印・Space・PageUp/Down）・ボタン・スワイプでページ遷移できます。発表者ノートは、Marp Markdown では `<!-- ノート -->`、PDF / Typst / LaTeX では隣接する `<ファイル名>.notes.md` に `---` 区切りで記述します。
 
-### ファイル管理・Git・永続シェル・0トークン自動化
+</details>
 
-- **ファイル管理**: ファイル／フォルダの作成・改名・移動・複製・削除（中身があるフォルダは件数とサイズを確認後に削除）、ドラッグ＆ドロップ／ボタンでのアップロード（最大 64 MiB）、ダウンロード、ドットファイル表示切替、プロジェクト全体の 0 トークン横断検索（Git リポジトリは `git grep`、非 Git は安全走査）に対応します。
+<details>
+<summary><b>ファイル管理・Git・永続シェル・0トークン自動化</b></summary>
+
+- **ファイル管理**: ファイル／フォルダの作成・改名・移動・複製・削除（中身があるフォルダは件数とサイズを確認後に削除）、複数選択してまとめて移動・削除、ドラッグでフォルダへ移動、移動と改名の取り消し（削除は取り消せません）、ドラッグ＆ドロップ／ボタンでのアップロード（最大 64 MiB）、ダウンロード、ドットファイル表示切替、開いたフォルダの記憶、プロジェクト全体の 0 トークン横断検索（Git リポジトリは `git grep`、非 Git は安全走査）に対応します。
 - **Git 管理（デフォルト化）**:
   - 新規フォルダ作成時は `git init` と `.gitignore` が既定でオンです。
   - 「変更」で差分を見ながら、未管理フォルダの「Git 管理を開始（`.gitignore`＋初回コミット）」、ステージ／ステージ解除、コミット、未コミット変更の戻し、直近コミット履歴の確認ができます。
-- **作業コピー（git worktree）**: 元のフォルダと分けて作業するためのフォルダとブランチです。グラフが必要に応じて作るほか、「グラフ」の「作業コピーを作る」でも作れます。差分の確認・コミット・元のフォルダへの取り込み・削除も「グラフ」から行えます（`OMNI_OUTSIDE_WRITE=deny` のときは作れません）。Git で無視している `AGENTS.md` / `CLAUDE.md` / `CLAUDE.local.md` は作業コピーへ自動コピーされます。
+- **作業コピー（git worktree）**: 元のフォルダと分けて作業するためのフォルダとブランチです。グラフが必要に応じて作り、差分の確認・コミット・元のフォルダへの取り込み・削除まで行えます（`OMNI_OUTSIDE_WRITE=deny` のときは作れません）。Git で無視している `AGENTS.md` / `CLAUDE.md` / `CLAUDE.local.md` は作業コピーへ自動コピーされます。
 - **永続端末**: 「端末」で複数のシェルを作成・切替できます。画面を切り替えてもサーバー側 PTY と直近 64 KiB のスクロールバックを維持し、シェル名の横の `×` で終了します（最大 8 本、`OMNI_ALLOW_TERMINAL` 無効化やサーバー停止時はプロセスグループごと確実に回収。リバースプロキシの WebSocket 転送が必要）。
 - **0トークン・スクリプトランナー**: 「コマンド」で、`scripts/`・`tools/`・`Makefile`・`package.json` のスクリプト自動検出と、サーバー共通の保存コマンドを **LLM トークンを一切使わず**実行できます（`OMNI_ALLOW_TERMINAL` ＋ `OMNI_SHELL_DENY` 適用）。失敗時はエラー抜粋だけを 1 クリックで横のチャットへ渡せます。
-- **グラフ（自動で進める作業）**: 「グラフ」で進め方・頼むこと・モデル・チェックに使うコマンドを選んで始めます。図のステップを押すと内容を見られ、「あなた」のステップでは止まって判断を待ちます。進め方は 3 つです。
+- **グラフ（自動で進める作業）**: 進め方は 3 つです。
   - **実装して自動チェック**: プロジェクトの検証コマンド（0 トークン）を自動実行し、失敗時のみエラー抜粋を再投入して修正を繰り返します（同一状態・同一エラー反復時はサーキットブレーカーで自動停止）。
   - **計画 → 実装 → レビュー**: 計画作成 → あなたの承認（左上の「判断待ち」と連動）→ 作業コピー → 実装と自動チェック → 別モデル・別コンテキストによる差分レビュー（要修正なら自動差戻し）→ 最終承認までをチェックポイント永続化付きで実行します。
   - **並列で分担**: 互いに関係のない作業を、同時上限（`OMNI_WORKFLOW_MAX_PARALLEL`）付きでそれぞれの作業コピーで並列に進め、変更ファイルの競合候補を集約して承認を求めます。
   - チェックポイントは SQLite に保存されるため、サーバー再起動や承認待ちの後も途中から再開でき、完了済みノードの副作用（Worktree 作成など）を二重実行しません。
 
-### サーバー共有ログと省トークン運用
+</details>
+
+<details>
+<summary><b>サーバー共有ログと省トークン運用</b></summary>
 
 - **サーバー共有ログ（`data/shared-log.jsonl`）**: 通常会話の AI 実行・スクリプト実行・Git 操作が自動で記録され、[scripts/omni-helper.py](scripts/omni-helper.py) や `/api/shared-log` から「学び／判断／メモ」の追記・検索・省トークン要約の取得ができます。
 - **エージェント向け 0 トークン CLI ヘルパー（[scripts/omni-helper.py](scripts/omni-helper.py)）**:
@@ -251,7 +293,7 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
   python3 scripts/omni-helper.py log-add --kind lesson --title "..." --summary "..."
   ```
 
----
+</details>
 
 ## 運用
 
@@ -307,8 +349,6 @@ Claude Code と agy の更新は次の返答から使われ、モデル一覧に
 | MCP が使えない | 設定画面で接続確認を実行し、許可設定・コマンド/URL・認証情報を確認 |
 
 ログ確認: `journalctl --user -u omni-llm-workspace -n 100 --no-pager`
-
----
 
 ## 開発・テスト
 
