@@ -178,41 +178,37 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const step = 'mb-2 mt-6 text-sm font-medium'
   return <form onSubmit={(event) => { event.preventDefault(); void start() }}>
     <h2 className="text-lg font-semibold">作業をまとめて任せる</h2>
-    <p className="mt-1 text-sm text-muted">流れを選んで頼むと、AI が図の順に進めます。「あなた」の所では止まって、判断を待ちます。</p>
 
     <h3 className={step}>1. 進め方</h3>
     <div role="radiogroup" aria-label="進め方" className={`grid gap-2 ${width >= 640 ? 'grid-cols-3' : ''}`}>
       {presets.map((item) => <button key={item.kind} type="button" role="radio" aria-checked={item.kind === kind} onClick={() => setKind(item.kind)}
         className={`rounded-xl border p-3 text-left ${item.kind === kind ? 'border-accent bg-accent/5' : 'border-border hover:border-accent/60'}`}>
-        <span className="block text-sm font-medium">{item.name}</span><span className="mt-0.5 block text-xs text-muted">{item.best_for}</span>
+        <span className="block text-sm font-medium">{item.name}</span>
       </button>)}
     </div>
     {preset && <div className="mt-3 rounded-xl border border-border bg-surface p-3">
-      <p className="mb-1 text-sm">{preset.description}</p>
       <div className="overflow-x-auto"><GraphCanvas graph={preset.graph} width={width - 26} /></div>
     </div>}
 
     <h3 className={step}>2. 頼むこと</h3>
     {parallel ? <div className="space-y-2">
       {tasks.map((task, index) => <div key={index} className="flex gap-2">
-        <textarea aria-label={`作業 ${index + 1}`} rows={2} value={task} onChange={(event) => setTasks(tasks.map((item, at) => at === index ? event.target.value : item))}
-          placeholder={index ? '例: ユニットテストを追加する' : '例: API のエラー表示を直す'} className={field} />
+        <textarea aria-label={`作業 ${index + 1}`} rows={2} value={task} onChange={(event) => setTasks(tasks.map((item, at) => at === index ? event.target.value : item))} className={field} />
         {tasks.length > 1 && <button type="button" onClick={() => setTasks(tasks.filter((_, at) => at !== index))} aria-label={`作業 ${index + 1} を外す`} className="shrink-0 self-start rounded-lg p-2 text-muted hover:text-danger"><Trash2 className="size-4" aria-hidden /></button>}
       </div>)}
       {tasks.length < 20 && <button type="button" onClick={() => setTasks([...tasks, ''])} className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-sm text-muted hover:text-fg"><Plus className="size-4" aria-hidden />作業を足す</button>}
-    </div> : <textarea aria-label="頼むこと" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} className={field}
-      placeholder="例: ログイン画面で、パスワードを間違えたときの説明をわかりやすくする" />}
+    </div> : <textarea aria-label="頼むこと" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} className={field} />}
 
     <h3 className={step}>3. 使うモデルとチェック</h3>
     <div className={`grid gap-3 ${width >= 640 ? 'grid-cols-2' : ''}`}>
       <label className="block text-xs text-muted">{preset?.supports_evaluator && plans ? '計画と実装' : '実装'}
         <select aria-label="実装するモデル" value={coderChoice?.key ?? ''} onChange={(event) => setCoder(event.target.value)} className={`${field} mt-1 text-fg`}>
           {!coders.length && <option value="">使えるモデルがありません</option>}{coders.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      {preset?.supports_evaluator && <label className="block text-xs text-muted">{plans ? 'レビュー' : '計画とレビュー'}（実装とは別のモデルがおすすめ）
+      {preset?.supports_evaluator && <label className="block text-xs text-muted">{plans ? 'レビュー' : '計画とレビュー'}
         <select aria-label="レビューするモデル" value={reviewerChoice?.key ?? ''} onChange={(event) => setReviewer(event.target.value)} className={`${field} mt-1 text-fg`}>
           {reviewers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
-      <label className="block text-xs text-muted">チェックに使うコマンド（成功するまで直します）
-        <input aria-label="チェックに使うコマンド" value={command} disabled={!contract?.enabled} onChange={(event) => setCommand(event.target.value)} placeholder="例: npm test" className={`${field} mt-1 font-mono text-[13px] text-fg disabled:opacity-50`} /></label>
+      <label className="block text-xs text-muted">チェックに使うコマンド
+        <input aria-label="チェックに使うコマンド" value={command} disabled={!contract?.enabled} onChange={(event) => setCommand(event.target.value)} placeholder="npm test" className={`${field} mt-1 font-mono text-[13px] text-fg disabled:opacity-50`} /></label>
     </div>
     {contract && !contract.enabled && <p className="mt-1.5 text-xs text-warn">コマンドの実行が許可されていないため、自動チェックなしで進みます（設定の「対話型端末」と .env の OMNI_ALLOW_TERMINAL=true が必要です）。</p>}
     {contract?.enabled && !command.trim() && <p className="mt-1.5 text-xs text-warn">コマンドが空だと、自動チェックなしで1回だけ実装します。</p>}
@@ -220,7 +216,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       <summary className="cursor-pointer text-muted">くわしい設定</summary>
       <div className="mt-2 space-y-2 pl-1">
         <label className={`flex items-start gap-2 ${canCopy ? '' : 'opacity-60'}`}><input type="checkbox" className="mt-1" disabled={!canCopy} checked={useCopy} onChange={(event) => setCopy(event.target.checked)} />
-          <span>作業コピーで進める<span className="block text-xs text-muted">{canCopy ? '元のフォルダには触れず、終わってから取り込みます。コミットしていない変更はコピーに入りません。' : 'Git の最初のコミットと、フォルダ作成の許可が必要です。元のフォルダで直接進めます。'}</span></span></label>
+          <span>作業コピーで進める<span className="block text-xs text-muted">{canCopy ? 'コミットしていない変更はコピーに入りません。' : 'Git の最初のコミットと、フォルダ作成の許可が必要です。元のフォルダで直接進めます。'}</span></span></label>
         <label className="flex items-center gap-2">やり直しの上限
           <input type="number" min={1} max={20} value={attempts} onChange={(event) => setAttempts(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} className="w-16 rounded-lg border border-border bg-bg px-2 py-1 text-center" />回</label>
       </div>
@@ -329,7 +325,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange }: {
       <h3 className="flex items-center gap-2 font-semibold"><ShieldAlert className="size-4.5 shrink-0 text-warn" aria-hidden />{gate.title}</h3>
       <p className="mt-1 text-sm">{gate.prompt}</p>
       {gate.preview && <div className="markdown mt-3 max-h-[50vh] [&_p]:whitespace-pre-wrap overflow-y-auto rounded-lg border border-border bg-bg p-3 text-sm"><Markdown text={gate.preview} project={run.project} projects={shell.projects} onOpenFile={(target) => shell.openFile(target, tabId)} /></div>}
-      {gate.options.includes('revise') && <textarea aria-label="直してほしいこと" rows={2} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="直してほしいこと（「修正を指示」で送ります）" className={`${field} mt-3`} />}
+      {gate.options.includes('revise') && <textarea aria-label="直してほしいこと" rows={2} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="直してほしいこと" className={`${field} mt-3`} />}
       <div className="mt-3 flex flex-wrap gap-2">
         {gate.options.includes('approve') && <button disabled={busy} onClick={() => void decide('approve')} className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg disabled:opacity-50"><Check className="size-4" aria-hidden />承認して続ける</button>}
         {gate.options.includes('revise') && <button disabled={busy || !comment.trim()} onClick={() => void decide('revise')} className="flex items-center gap-1.5 rounded-lg border border-border bg-bg px-3 py-2 text-sm disabled:opacity-40"><RotateCcw className="size-4" aria-hidden />修正を指示</button>}
@@ -339,7 +335,6 @@ function Run({ run, preset, width, visible, shell, tabId, onChange }: {
 
     {node && <section aria-label={`${node.label} の内容`} className="mt-5">
       <h3 className="text-sm font-medium">{node.label}<span className="ml-2 font-normal text-muted">{NODE_STATE[stateOf(run, node.id)]}</span></h3>
-      <p className="text-xs text-muted">{node.description}</p>
       {!steps.length && <p className="mt-2 text-sm text-muted">まだ実行していません。</p>}
       {steps.map((step, index) => <Step key={step.idempotency_key} step={step} number={steps.length > 1 ? index + 1 : null} run={run} shell={shell} tabId={tabId} />)}
     </section>}
@@ -400,7 +395,7 @@ function Copies({ project, only, shell, tabId, visible }: { project: string; onl
   return <section aria-label="作業コピー" className="mt-8">
     <div className="mb-1 flex items-center gap-2"><h3 className="flex-1 text-sm font-medium">{only ? 'この実行の作業コピー' : '作業コピー'}</h3>
       {!only && canCreate && title === null && <button onClick={() => setTitle('')} className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:bg-raised hover:text-fg"><Plus className="size-3.5" aria-hidden />作業コピーを作る</button>}</div>
-    <p className="mb-2 text-xs text-muted">元のフォルダと分けて作業するためのフォルダとブランチです。取り込めるのは、コミット済みで、両方のフォルダに未コミットの変更がないときです。</p>
+    <p className="mb-2 text-xs text-muted">取り込めるのは、コミット済みで、両方のフォルダに未コミットの変更がないときです。</p>
     {error && <p role="alert" className="mb-2 whitespace-pre-wrap text-sm text-danger">{error}</p>}
     {title !== null && <form className="mb-2 flex gap-2" onSubmit={(event) => {
       event.preventDefault()
@@ -412,7 +407,7 @@ function Copies({ project, only, shell, tabId, visible }: { project: string; onl
         shell.open({ kind: 'chat', project: made.name, ref: made.conversation_id }, 'tab', tabId)
       })
     }}>
-      <input autoFocus aria-label="作業の名前" value={title} maxLength={100} onChange={(event) => setTitle(event.target.value)} placeholder="作業の名前（例: ログイン画面の修正）" className={field} />
+      <input autoFocus aria-label="作業の名前" value={title} maxLength={100} onChange={(event) => setTitle(event.target.value)} placeholder="作業の名前" className={field} />
       <button disabled={busy || !title.trim()} className="shrink-0 rounded-lg bg-accent px-3 text-sm text-accent-fg disabled:opacity-40">作る</button>
       <button type="button" onClick={() => setTitle(null)} className="shrink-0 px-2 text-sm text-muted">やめる</button>
     </form>}

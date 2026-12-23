@@ -27,4 +27,6 @@ export type Shell = {
   discovering: boolean
   openSettings: (() => void) | null
   onError: (error: unknown) => void
+  /** Says for a moment what was done, with a way to take it back */
+  notify: (text: string, undo?: () => void) => void
 }

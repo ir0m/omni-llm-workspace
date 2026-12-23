@@ -59,7 +59,7 @@ def check(base: str, artifacts: Path) -> None:
         page.fill("input[type=password]", "pw")
         page.keyboard.press("Enter")
         page.get_by_role("button", name="demo", exact=True).click()
-        page.get_by_role("button", name="ファイル 文書").click()
+        page.get_by_role("button", name="ファイル", exact=True).click()
         expect(
             page.get_by_role("button", name="テンプレート", exact=True)
         ).to_have_count(0)

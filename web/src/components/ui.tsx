@@ -4,14 +4,14 @@ import { createPortal } from 'react-dom'
 import { FolderTree, GitBranch, MessageSquare, Play, Search, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
 import type { TabKind } from '../spaces'
 
-export const KIND: Record<TabKind, { label: string; icon: LucideIcon; about: string }> = {
-  start: { label: '新しいタブ', icon: Search, about: '' },
-  chat: { label: 'チャット', icon: MessageSquare, about: '相談する・作業を1つずつ頼む' },
-  graph: { label: 'グラフ', icon: Workflow, about: '計画・実装・チェックを自動で進める' },
-  file: { label: 'ファイル', icon: FolderTree, about: '文書・コード・PDFを開いて編集する' },
-  git: { label: '変更', icon: GitBranch, about: '差分を確かめてコミットする' },
-  terminal: { label: '端末', icon: SquareTerminal, about: 'シェルを使う' },
-  commands: { label: 'コマンド', icon: Play, about: 'テストなど決まったコマンドを実行する' },
+export const KIND: Record<TabKind, { label: string; icon: LucideIcon }> = {
+  start: { label: '新しいタブ', icon: Search },
+  chat: { label: 'チャット', icon: MessageSquare },
+  graph: { label: 'グラフ', icon: Workflow },
+  file: { label: 'ファイル', icon: FolderTree },
+  git: { label: '変更', icon: GitBranch },
+  terminal: { label: '端末', icon: SquareTerminal },
+  commands: { label: 'コマンド', icon: Play },
 }
 
 /** The places every project has, in the order they are offered. */

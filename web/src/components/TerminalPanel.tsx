@@ -72,7 +72,7 @@ export default function TerminalPanel({ project }: { project: string }) {
       fit.fit()
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
     }
-    ws.onopen = () => { term.options.disableStdin = false; setStatus('接続中（タブ切替しても維持）'); resize(); term.focus() }
+    ws.onopen = () => { term.options.disableStdin = false; setStatus('接続中'); resize(); term.focus() }
     ws.onmessage = (event) => term.write(new Uint8Array(event.data))
     ws.onclose = (event) => {
       term.options.disableStdin = true
@@ -110,7 +110,6 @@ export default function TerminalPanel({ project }: { project: string }) {
       </button>
       <span role="status" className="ml-auto truncate text-muted">{status}</span>
     </div>
-    <p className="px-2 py-1 text-[11px] text-muted">永続セッション: タブを切り替えても実行を維持します。終了するときはタブの × を押してください。</p>
     <div className="relative min-h-0 flex-1 bg-[#101014]">
       <div ref={host} className="h-full overflow-hidden p-1" />
       {enabled && !sessions.length && <div className="absolute inset-0 flex items-center justify-center">

@@ -107,7 +107,7 @@ export default function GitPanel({ project, canEdit, wide, visible, onChanged, o
         <form onSubmit={(e) => { e.preventDefault(); if (message.trim()) void act(() => api.gitCommit(project, message.trim()), 'コミットしました').then(() => setMessage('')) }}
           className="mb-3 space-y-1.5 rounded-lg border border-border bg-surface p-2">
           <input value={message} onChange={(e) => setMessage(e.target.value)} aria-label="コミットメッセージ"
-            placeholder="コミットメッセージ（例: Add notes for lecture 3）"
+            placeholder="コミットメッセージ"
             className="w-full rounded border border-border bg-bg px-2 py-1.5 text-[13px]" />
           <div className="flex items-center gap-1.5">
             {totalPending > 0 && (
@@ -186,7 +186,7 @@ export default function GitPanel({ project, canEdit, wide, visible, onChanged, o
           {!diff && !diffError && <p className="p-4 text-sm text-muted">読み込み中…</p>}
           {diff && <DiffView diff={diff} />}
         </div>
-      </> : <p className="m-auto p-6 text-sm text-muted">ファイルを選ぶと差分を表示します</p>}
+      </> : null}
     </section>}
     </div>
   )

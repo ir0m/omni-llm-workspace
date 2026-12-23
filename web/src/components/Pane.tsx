@@ -1,14 +1,14 @@
 /** One tab on the screen: a header with where it is, and the view of its kind. */
 import { lazy, Suspense, useRef, useState } from 'react'
-import { Columns2, PanelLeft, Rows2, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Columns2, CopyPlus, Maximize2, Minimize2, MoreHorizontal, PanelLeft, Rows2, X } from 'lucide-react'
 import type { AiContextPack } from '../api'
 import type { DocsTarget } from '../fileLinks'
 import type { Shell } from '../shell'
-import type { Place, Rect, Side, Tab, TabKind } from '../spaces'
+import type { Place, Rect, Side, Space, Tab, TabKind } from '../spaces'
 import ChatView from './ChatView'
 import Finder from './Finder'
-import { TAB_DRAG } from './Sidebar'
-import { KIND, projectKinds, shortName } from './ui'
+import { DOT, TAB_DRAG } from './Sidebar'
+import { below, KIND, Menu, MenuItem, MenuLine, projectKinds, shortName, type Point } from './ui'
 
 const DocsView = lazy(() => import('./DocsView'))
 const GitPanel = lazy(() => import('./GitPanel'))
@@ -31,6 +31,15 @@ export type PaneProps = {
   /** false when the user kept unsaved edits */
   onPlace: (place: Place, replace?: boolean) => boolean
   onKind: (kind: TabKind) => void
+  canBack: boolean; canForward: boolean
+  onStep: (by: -1 | 1) => void
+  zoomed: boolean
+  onZoom: () => void
+  onDuplicate: () => void
+  onClose: () => void
+  /** The other spaces, to move the tab to */
+  spaces: Space[]
+  onSpace: (id: string) => void
   onSplit: (side: 'right' | 'bottom') => void
   onUnsplit: () => void
   onDirty: (id: string, dirty: boolean) => void
@@ -38,12 +47,17 @@ export type PaneProps = {
   onMoved: (from: string, to: string | null) => void
 }
 
+// Below this width of the pane the project's other views are in the menu
+const NAV = 640
+
 const percent = (value: number) => `${value * 100}%`
 
 export default function Pane(props: PaneProps) {
   const { tab, title, shell, rect, width, visible, focused, wide, panes } = props
   const { icon: Icon } = KIND[tab.kind]
   const [actions, setActions] = useState<HTMLElement | null>(null)
+  const [menu, setMenu] = useState<Point | null>(null)
+  const run = (action: () => void) => () => { setMenu(null); action() }
   const kinds = projectKinds(shell.config?.capabilities)
   const missing = tab.project !== null && tab.kind !== 'chat' && !!shell.projects && !shell.projects.projects.some((item) => item.name === tab.project)
   const button = 'shrink-0 rounded-lg p-1.5 text-muted hover:bg-raised hover:text-fg'
@@ -53,6 +67,10 @@ export default function Pane(props: PaneProps) {
     className={`absolute flex min-h-0 min-w-0 flex-col bg-bg ${rect.x > 0 ? 'border-l border-border' : ''} ${rect.y > 0 ? 'border-t border-border' : ''}`}>
     <header className={`flex h-11 shrink-0 items-center gap-1.5 border-b px-2 ${focused && panes > 1 ? 'border-accent/60 bg-surface' : 'border-border'}`}>
       {props.onOpenMenu && <button onClick={props.onOpenMenu} aria-label="サイドバーを開く" className={button}><PanelLeft className="size-4.5" aria-hidden /></button>}
+      {(wide || props.canBack || props.canForward) && <span className="flex shrink-0 items-center">
+        <button onClick={() => props.onStep(-1)} disabled={!props.canBack} aria-label="このタブで戻る" title="戻る" className={`${button} disabled:opacity-30`}><ArrowLeft className="size-4" aria-hidden /></button>
+        {(wide || props.canForward) && <button onClick={() => props.onStep(1)} disabled={!props.canForward} aria-label="このタブで進む" title="進む" className={`${button} disabled:opacity-30`}><ArrowRight className="size-4" aria-hidden /></button>}
+      </span>}
       <Icon className={`ml-1 size-4 shrink-0 ${focused ? 'text-accent' : 'text-muted'}`} aria-hidden />
       {tab.project && tab.kind !== 'start' && <>
         <button onClick={() => props.onPlace({ kind: 'start', project: tab.project, ref: null })} title={`${tab.project} のトップへ`} aria-label={`プロジェクト ${tab.project}`}
@@ -61,7 +79,7 @@ export default function Pane(props: PaneProps) {
       </>}
       <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{tab.kind === 'start' ? (tab.project ? 'プロジェクト' : '検索') : title}</h1>
       <div ref={setActions} className="flex shrink-0 items-center gap-0.5" />
-      {tab.project && tab.kind !== 'start' && width >= 480 && <nav aria-label={`${shortName(tab.project)} の表示`} className="flex shrink-0 items-center gap-0.5">
+      {tab.project && tab.kind !== 'start' && width >= NAV && <nav aria-label={`${shortName(tab.project)} の表示`} className="flex shrink-0 items-center gap-0.5">
         {kinds.map((kind) => {
           const { icon: KindIcon, label } = KIND[kind]
           return <button key={kind} onClick={() => { if (kind !== tab.kind) props.onKind(kind) }} aria-current={kind === tab.kind ? 'page' : undefined} aria-label={label} title={label}
@@ -69,11 +87,27 @@ export default function Pane(props: PaneProps) {
             <KindIcon className="size-4" aria-hidden />{width >= 1000 && <span>{label}</span>}</button>
         })}
       </nav>}
-      {wide && <span className="ml-0.5 flex shrink-0 items-center">
-        {panes < 4 && <button onClick={() => props.onSplit('right')} aria-label="右に分割" title="右に分割（Alt+S）" className={button}><Columns2 className="size-4" aria-hidden /></button>}
-        {panes < 4 && <button onClick={() => props.onSplit('bottom')} aria-label="下に分割" title="下に分割（Alt+Shift+S）" className={button}><Rows2 className="size-4" aria-hidden /></button>}
-        {panes > 1 && <button onClick={props.onUnsplit} aria-label="分割を閉じる" title="分割を閉じる（タブは残ります）" className={button}><X className="size-4" aria-hidden /></button>}
-      </span>}
+      <span className="ml-0.5 flex shrink-0 items-center">
+        {wide && width >= 440 && panes < 4 && <button onClick={() => props.onSplit('right')} aria-label="右に分割" title="右に分割（Alt+S）" className={button}><Columns2 className="size-4" aria-hidden /></button>}
+        {wide && width >= 440 && panes < 4 && <button onClick={() => props.onSplit('bottom')} aria-label="下に分割" title="下に分割（Alt+Shift+S）" className={button}><Rows2 className="size-4" aria-hidden /></button>}
+        <button onClick={props.onZoom} aria-pressed={props.zoomed} aria-label={props.zoomed ? '全画面をやめる' : '全画面'} title={props.zoomed ? '全画面をやめる（Alt+Enter）' : '全画面（Alt+Enter）'} className={button}>
+          {props.zoomed ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}</button>
+        <button onClick={(event) => setMenu(below(event.currentTarget))} aria-label="画面の操作" aria-haspopup="menu" className={button}><MoreHorizontal className="size-4" aria-hidden /></button>
+        {panes > 1 && <button onClick={props.onUnsplit} aria-label="分割を閉じる" title="分割を閉じる" className={button}><X className="size-4" aria-hidden /></button>}
+      </span>
+      {menu && <Menu at={menu} label="画面の操作" onClose={() => setMenu(null)}>
+        {tab.project && width < NAV && <>
+          {kinds.filter((kind) => kind !== tab.kind).map((kind) => <MenuItem key={kind} icon={KIND[kind].icon} label={KIND[kind].label} onClick={run(() => props.onKind(kind))} />)}
+          <MenuLine /></>}
+        <MenuItem icon={CopyPlus} label="新しいタブに複製" onClick={run(props.onDuplicate)} />
+        {wide && panes < 4 && <MenuItem icon={Columns2} label="右に分割" hint="Alt S" onClick={run(() => props.onSplit('right'))} />}
+        {wide && panes < 4 && <MenuItem icon={Rows2} label="下に分割" hint="Alt Shift S" onClick={run(() => props.onSplit('bottom'))} />}
+        {props.spaces.length > 0 && <MenuLine />}
+        {props.spaces.map((space) => <MenuItem key={space.id} label={`「${space.name}」へ移す`} onClick={run(() => props.onSpace(space.id))}
+          icon={() => <span className={`mx-0.5 size-3 shrink-0 rounded-full ${DOT[space.color] ?? DOT.indigo}`} />} />)}
+        <MenuLine />
+        <MenuItem icon={X} label="タブを閉じる" hint="Alt W" onClick={run(props.onClose)} />
+      </Menu>}
     </header>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {missing ? <div className="m-auto max-w-sm p-6 text-center text-sm">
@@ -112,7 +146,7 @@ export function Divider({ dir, at, ratio, size, onRatio }: {
   const style = row ? { left: percent(at.x + at.w * ratio), top: percent(at.y), height: percent(at.h) } : { top: percent(at.y + at.h * ratio), left: percent(at.x), width: percent(at.w) }
   const grip = useRef<HTMLDivElement>(null)
   return <div ref={grip} role="separator" tabIndex={0} aria-label="分割の幅" aria-orientation={row ? 'vertical' : 'horizontal'} aria-valuenow={Math.round(ratio * 100)} aria-valuemin={15} aria-valuemax={85}
-    title="ドラッグで幅を変更、ダブルクリックで半分ずつ" style={style}
+    style={style}
     onPointerDown={(event) => { if (event.button === 0) { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setActive(true) } }}
     onPointerMove={(event) => {
       if (!active) return

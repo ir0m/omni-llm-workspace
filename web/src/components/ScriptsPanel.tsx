@@ -95,7 +95,7 @@ export default function ScriptsPanel({ project, onAskAi }: {
       <form onSubmit={(e) => { e.preventDefault(); void run(customCmd) }} className="mb-3 space-y-1.5">
         <div className="flex gap-1.5">
           <input value={customCmd} onChange={(e) => setCustomCmd(e.target.value)} aria-label="実行するコマンド"
-            placeholder="コマンドを入力（例: git status, uv run pytest）"
+            placeholder="コマンドを入力"
             className="min-w-0 flex-1 rounded-lg border border-border bg-bg px-2.5 py-1.5 font-mono text-xs" />
           <button type="submit" disabled={!data?.enabled || !customCmd.trim() || !!running}
             className="flex shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 py-1.5 text-accent-fg disabled:opacity-40">
@@ -108,7 +108,7 @@ export default function ScriptsPanel({ project, onAskAi }: {
         </div>
         {showSave && (
           <div className="flex gap-1.5">
-            <input value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="保存名（例: テスト実行）"
+            <input value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder="保存名"
               className="min-w-0 flex-1 rounded-lg border border-border bg-bg px-2 py-1" />
             <button type="button" onClick={(e) => void save(e)} className="rounded-lg border border-accent px-2.5 py-1 text-accent">保存</button>
           </div>

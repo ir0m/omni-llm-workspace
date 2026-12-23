@@ -169,7 +169,7 @@ export function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
           <input autoFocus={kind === 'create'} value={name} onChange={(event) => setName(event.target.value)} className={field}
             placeholder={kind === 'create' ? '例: 仕事/顧客A/app' : '例: 仕事/顧客A/site'} />
         </label>
-        <p className="mt-1 text-xs text-muted">/ で区切ると、フォルダの中に作ります（{maxDepth}階層まで）。途中のフォルダはグループになり、プロジェクトとしては選べません。</p>
+        <p className="mt-1 text-xs text-muted">{maxDepth}階層まで</p>
         {kind === 'create' && (
           <div className="mt-3 space-y-1.5 text-sm">
             <label className="flex items-center gap-2"><input type="checkbox" checked={gitInit} onChange={(event) => setGitInit(event.target.checked)} /> git init する</label>

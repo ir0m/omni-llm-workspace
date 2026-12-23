@@ -1,9 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronRight, Columns2, CopyPlus, Download, Eye, FilePlus, FolderPlus, FolderTree, List, MoreHorizontal, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Trash2, Upload } from 'lucide-react'
+import { ArrowRight, CheckSquare, ChevronRight, ChevronsDownUp, Columns2, CopyPlus, ExternalLink, Download, Eye, FilePlus, FolderInput, FolderPlus, FolderTree, List, ListChecks, MoreHorizontal, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Trash2, Upload, X } from 'lucide-react'
 import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectSearchResult } from '../api'
 import NoteMarkdown from './NoteMarkdown'
-import Tree from './Tree'
+import Tree, { FILE_DRAG, type Entry } from './Tree'
+import { Menu, MenuItem, MenuLine, shortName, type Point } from './ui'
+import { closeFolders, filesChanged, folderMoved, reveal, setFolderOpen, useFilesVersion } from '../treeState'
 import { extractOutline, type EditorSelection } from './Editor'
 import { emptyInkSvg, isInkNote, renderInkToPng } from './InkNote'
 import { isMarp, type DeckSpec } from '../deckSpec'
@@ -19,17 +21,25 @@ const ImageView = lazy(() => import('./ImageView'))
 const InkNote = lazy(() => import('./InkNote'))
 
 const SAVED = 'omni.docs'
-// Below this width of the pane the file list and the file take turns, and there is no split preview
+// Below this width of the pane there is no split preview
 const ROOMY = 896
+// Below this one the file list and the file take turns
+const MID = 560
 // Links to a line are followed once, also when their tab is loaded again
 const followed = new Set<number>()
 type View = 'edit' | 'split' | 'preview'
 type SideTab = 'files' | 'outline'
 type Loaded = { path: string; text: string; hash: string | null; truncated: boolean; serial: number }
 type Other = { path: string; kind: 'image' | 'pdf' | 'binary'; tooLarge: boolean }
-type Form = { kind: 'file' | 'folder' | 'rename' | 'copy'; value: string }
+/** `from`: what is renamed, copied or moved. A move asks only for the folder. */
+type Form = { kind: 'file' | 'folder' | 'rename' | 'copy' | 'move'; value: string; from?: Entry[] }
+const FORM: Record<Form['kind'], { label: string; button: string }> = {
+  file: { label: '新しいファイルのパス', button: '作成' }, folder: { label: '新しいフォルダのパス', button: '作成' },
+  rename: { label: '新しいパス', button: '変更' }, copy: { label: '複製先のパス', button: '複製' }, move: { label: '移動先のフォルダ', button: '移動' },
+}
 
-function remembered(): { showHidden?: boolean } {
+type Saved = { showHidden?: boolean; beside?: boolean; mid?: boolean }
+function remembered(): Saved {
   try {
     const value = JSON.parse(localStorage.getItem(SAVED) ?? '{}')
     return value && typeof value === 'object' ? value : {}
@@ -38,11 +48,18 @@ function remembered(): { showHidden?: boolean } {
   }
 }
 
+function remember(value: Saved) {
+  try { localStorage.setItem(SAVED, JSON.stringify({ ...remembered(), ...value })) } catch { /* storage disabled or full */ }
+}
+
 const isCompiled = (path: string) => /\.(typ|tex)$/i.test(path)
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path)
 const isSvg = (path: string) => /\.svg$/i.test(path)
 const folderOf = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : ''
 const inside = (path: string, folder: string) => path.startsWith(`${folder}/`)
+const covers = (entry: string, path: string) => path === entry || inside(path, entry)
+/** Without what is in a folder that is there itself */
+const outermost = (entries: Entry[]) => entries.filter((entry) => !entries.some((other) => other.folder && inside(entry.path, other.path)))
 const sizeText = (size: number) => size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MiB` : size >= 1024 ? `${(size / 1024).toFixed(1)} KiB` : `${size} B`
 
 function snippetAround(fullText: string, sel: EditorSelection | null): { range: string; text: string } {
@@ -93,6 +110,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
   const canCompile = !!shell.config?.allow_compile
   const onProjectsChanged = shell.refreshProjects
   const roomy = width >= ROOMY
+  const mid = width >= MID
   const [showHidden, setShowHidden] = useState(() => remembered().showHidden === true)
   const [sideTab, setSideTab] = useState<SideTab>('files')
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -107,16 +125,29 @@ export default function DocsView({ project, path, jump: target, width, visible, 
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState('')
   const [view, setView] = useState<View>('split')
-  // With room the list stays beside the file; without, it covers it only while a file is being chosen
-  const [treeBeside, setTreeBeside] = useState(true)
-  const [treeOver, setTreeOver] = useState(path === null)
-  const treeOpen = roomy ? treeBeside : treeOver
-  const setTreeOpen = roomy ? setTreeBeside : setTreeOver
+  // With room the list stays beside the file, as it was left; without, it covers it only while a file is being chosen
+  const [treeBeside, setTreeBeside] = useState(() => remembered().beside !== false)
+  const [treeMid, setTreeMid] = useState(() => remembered().mid === true)
+  const [treeOver, setTreeOver] = useState(false)
+  const treeOpen = path === null || (roomy ? treeBeside : mid ? treeMid : treeOver)
+  const besideFile = roomy || (mid && path !== null)
+  const setTreeOpen = (value: boolean) => {
+    if (roomy) { setTreeBeside(value); remember({ beside: value }) }
+    else if (mid) { setTreeMid(value); remember({ mid: value }) }
+    else setTreeOver(value)
+  }
   // The rest of the window beside this pane
   const sideWidth = Math.max(0, window.innerWidth - width)
   const tree = useWidth('tree', TREE, sideWidth)
   const previewSize = useWidth('preview', PREVIEW, sideWidth + (treeOpen ? tree.width : 0))
   const [version, setVersion] = useState(0)
+  const listVersion = useFilesVersion(project)
+  const refreshFiles = () => { setVersion((value) => value + 1); filesChanged(project) }
+  const [checked, setChecked] = useState<ReadonlyMap<string, boolean>>(new Map())
+  const [selecting, setSelecting] = useState(false)
+  const [menu, setMenu] = useState<{ entry: Entry; at: Point } | null>(null)
+  const lastChecked = useRef<string | null>(null)
+  const list = useRef<HTMLDivElement>(null)
   const [noteIndex, setNoteIndex] = useState<NoteIndex>({ notes: [], paths: [], backlinks: [], results: [], truncated: false })
   const [query, setQuery] = useState('')
   const [codeSearch, setCodeSearch] = useState<ProjectSearchResult | null>(null)
@@ -139,6 +170,9 @@ export default function DocsView({ project, path, jump: target, width, visible, 
   const [presenting, setPresenting] = useState<DeckSpec | null>(null)
   const uploadInput = useRef<HTMLInputElement>(null)
   const text = useRef('')
+  // For taking a move back later, when this tab may show something else
+  const now = useRef({ path, dirty })
+  now.current = { path, dirty }
   const serial = useRef(0)
   const previewTimer = useRef<number | undefined>(undefined)
 
@@ -200,9 +234,8 @@ export default function DocsView({ project, path, jump: target, width, visible, 
     }
   }, [pendingJump, loaded, other])
 
-  useEffect(() => {
-    try { localStorage.setItem(SAVED, JSON.stringify({ showHidden })) } catch { /* storage disabled or full */ }
-  }, [showHidden])
+  useEffect(() => { if (path) reveal(project, path) }, [project, path])
+  useEffect(() => { setChecked(new Map()); setSelecting(false) }, [project])
 
   useEffect(() => {
     if (!dirty) return
@@ -290,6 +323,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
       return
     }
     if (!onPath(next)) return
+    if (path === null && mid && !roomy) setTreeOpen(true) // the list it was chosen from stays
     setPendingJump(line || frag ? { path: next, line, endLine, heading: frag || undefined, tick: Date.now() } : null)
     setForm(null)
     setTreeOver(false)
@@ -323,7 +357,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
       setLoaded((value) => value && value.path === result.path ? { ...value, hash: result.hash } : value)
       setDirty(text.current !== sent)
       setConflict(false)
-      setVersion((value) => value + 1)
+      refreshFiles()
       void onProjectsChanged()
       if (canCompile && isCompiled(result.path)) void compile(project, result.path)
     } catch (error) {
@@ -345,7 +379,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
       await api.saveFile(project, name, emptyInkSvg(), null, true)
       setDirty(false)
       onPath(name)
-      setVersion((v) => v + 1)
+      refreshFiles()
       void onProjectsChanged()
       setTreeOver(false)
     } catch (error) {
@@ -354,19 +388,19 @@ export default function DocsView({ project, path, jump: target, width, visible, 
     }
   }
 
-  async function uploadFiles(fileList: FileList | File[]) {
+  async function uploadFiles(fileList: FileList | File[], to?: string) {
     if (!canEdit) return
     const items = Array.from(fileList)
     if (!items.length) return
     setUploading(true); setProblem(null)
-    const destFolder = folder ?? folderOf(path ?? '').replace(/\/$/, '')
+    const destFolder = to ?? folder ?? folderOf(path ?? '').replace(/\/$/, '')
     try {
       let lastUploaded: string | null = null
       for (const file of items) {
         const res = await api.uploadProjectFile(project, file, file.name, destFolder, false)
         lastUploaded = res.path
       }
-      setVersion((v) => v + 1)
+      refreshFiles()
       void onProjectsChanged()
       if (lastUploaded && !dirty) open(lastUploaded)
     } catch (error) {
@@ -377,66 +411,148 @@ export default function DocsView({ project, path, jump: target, width, visible, 
     }
   }
 
+  const failed = (error: unknown, fallback: string) => {
+    if (error instanceof ApiError && error.status === 401) onError(error)
+    else setProblem(error instanceof Error ? error.message : fallback)
+  }
+
+  /** Move or rename; what was done can be taken back. False when nothing or only a part was moved. */
+  async function relocate(moves: { from: string; to: string }[], undoing = false): Promise<boolean> {
+    const { path: opened, dirty: unsaved } = now.current
+    if (unsaved && opened && moves.some(({ from }) => covers(from, opened))) {
+      setProblem('開いているファイルに保存していない変更があります。移動・改名の前に保存してください')
+      return false
+    }
+    const done: typeof moves = []
+    try {
+      for (const move of moves) {
+        await api.moveFile(project, move.from, move.to)
+        done.push(move)
+        folderMoved(project, move.from, move.to)
+        onMoved(move.from, move.to)
+        setFolder((value) => value !== null && covers(move.from, value) ? move.to + value.slice(move.from.length) : value)
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) setProblem('移動する項目か、移動先のフォルダが見つかりません')
+      else failed(error, '移動できませんでした')
+    }
+    if (done.length) {
+      setChecked(new Map())
+      refreshFiles()
+      void onProjectsChanged()
+      const back = done.map(({ from, to }) => ({ from: to, to: from })).reverse()
+      const name = done.length === 1 ? `「${shortName(done[0].from)}」` : `${done.length}件`
+      const renamed = done.length === 1 && folderOf(done[0].from) === folderOf(done[0].to)
+      shell.notify(undoing ? '元に戻しました' : `${name}を${renamed ? '改名' : '移動'}しました`, undoing ? undefined : () => void relocate(back, true))
+    }
+    return done.length === moves.length
+  }
+
+  function moveInto(entries: Entry[], destination: string) {
+    const moves = outermost(entries).map(({ path: from }) => ({ from, to: `${destination ? `${destination}/` : ''}${shortName(from)}` }))
+      .filter(({ from, to }) => from !== to && from !== destination)
+    return moves.length ? relocate(moves) : Promise.resolve(true)
+  }
+
+  function dropped(data: DataTransfer, destination: string) {
+    if (!data.types.includes(FILE_DRAG)) { if (data.files.length) void uploadFiles(data.files, destination); return }
+    const drag = JSON.parse(data.getData(FILE_DRAG)) as { project: string; entries: Entry[] }
+    if (drag.project !== project) setProblem('別のプロジェクトへは移動できません')
+    else void moveInto(drag.entries, destination)
+  }
+
   async function submitForm() {
     if (!form) return
     const value = form.value.trim().replace(/^\/+|\/+$/g, '')
-    if (!value) return
+    if (!value && form.kind !== 'move') return
+    const from = form.from ?? []
     try {
-      if (form.kind === 'folder') await api.makeFolder(project, value)
-      else if (form.kind === 'file') {
+      if (form.kind === 'move' || form.kind === 'rename') {
+        if (await (form.kind === 'move' ? moveInto(from, value) : relocate([{ from: from[0].path, to: value }]))) setForm(null)
+        return
+      }
+      if (form.kind === 'folder') {
+        await api.makeFolder(project, value)
+        reveal(project, value)
+      } else if (form.kind === 'file') {
         if (!leave()) return
         const initial = isInkNote(value) ? emptyInkSvg() : ''
         await api.saveFile(project, value, initial, null, true)
         setDirty(false)
         onPath(value)
-      } else if (form.kind === 'copy' && path) {
-        await api.copyFile(project, path, value)
+      } else {
+        await api.copyFile(project, from[0].path, value)
         open(value)
-      } else if (folder) {
-        if (dirty && path && inside(path, folder)) { setProblem('改名の前に保存してください'); return }
-        await api.moveFile(project, folder, value)
-        onMoved(folder, value)
-        setFolder(value)
-      } else if (path) {
-        if (dirty) { setProblem('改名の前に保存してください'); return }
-        await api.moveFile(project, path, value)
-        onMoved(path, value)
       }
       setForm(null)
-      setVersion((current) => current + 1)
+      refreshFiles()
       void onProjectsChanged()
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onError(error)
-      else setProblem(error instanceof Error ? error.message : '操作に失敗しました')
+      failed(error, '操作に失敗しました')
     }
   }
 
-  async function remove() {
+  async function remove(entries: Entry[]) {
+    const targets = outermost(entries)
+    if (!targets.length) return
+    let done = 0
     try {
-      if (folder) {
-        const summary = await api.folderSummary(project, folder)
-        const entries = summary.files + summary.folders
-        const opened = !!path && inside(path, folder)
-        const detail = entries ? `中のファイル${summary.files}件・フォルダ${summary.folders}件（${sizeText(summary.size)}）もすべて削除します。` : ''
-        const unsaved = opened && dirty ? '開いているファイルの保存していない変更も失われます。' : ''
-        if (!window.confirm(`フォルダ「${folder}」を削除しますか？${detail}${unsaved}この操作は元に戻せません。`)) return
-        await api.deleteFile(project, folder, entries ? entries : undefined)
-        if (opened) setDirty(false)
-        onMoved(folder, null)
-        setFolder(null)
-      } else {
-        if (!path || !window.confirm(`${path} を削除しますか？この操作は元に戻せません。`)) return
-        await api.deleteFile(project, path)
-        setDirty(false)
-        onMoved(path, null)
+      const inner = new Map<string, number>()
+      let files = 0, folders = 0, size = 0
+      for (const item of targets) if (item.folder) {
+        const summary = await api.folderSummary(project, item.path)
+        inner.set(item.path, summary.files + summary.folders)
+        files += summary.files; folders += summary.folders; size += summary.size
       }
-      setVersion((current) => current + 1)
-      void onProjectsChanged()
+      const opened = !!path && targets.some((item) => covers(item.path, path))
+      const names = targets.length === 1 ? `${targets[0].folder ? 'フォルダ' : ''}「${targets[0].path}」` : `次の${targets.length}件`
+      const detail = files + folders ? `中のファイル${files}件・フォルダ${folders}件（${sizeText(size)}）もすべて削除します。` : ''
+      const unsaved = opened && dirty ? '開いているファイルの保存していない変更も失われます。' : ''
+      const listing = targets.length > 1 ? `\n\n${targets.slice(0, 10).map((item) => `・${item.path}${item.folder ? '/' : ''}`).join('\n')}${targets.length > 10 ? `\n…ほか${targets.length - 10}件` : ''}` : ''
+      if (!window.confirm(`${names}を削除しますか？${detail}${unsaved}この操作は元に戻せません。${listing}`)) return
+      for (const item of targets) {
+        await api.deleteFile(project, item.path, inner.get(item.path) || undefined)
+        done++
+        if (path && covers(item.path, path)) setDirty(false)
+        folderMoved(project, item.path, null)
+        onMoved(item.path, null)
+        setFolder((value) => value !== null && covers(item.path, value) ? null : value)
+      }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onError(error)
-      else setProblem(error instanceof Error ? error.message : '削除できませんでした')
+      failed(error, '削除できませんでした')
     }
+    if (!done) return
+    setChecked(new Map())
+    refreshFiles()
+    void onProjectsChanged()
   }
+
+  const selected: Entry[] = [...checked].map(([at, isFolder]) => ({ path: at, folder: isFolder }))
+  const current: Entry[] = folder ? [{ path: folder, folder: true }] : path ? [{ path, folder: false }] : []
+
+  function check(entry: Entry, range: boolean) {
+    const next = new Map(checked)
+    const rows = [...list.current?.querySelectorAll<HTMLInputElement>('input[data-entry]:not(:disabled)') ?? []]
+    const at = (name: string | null) => rows.findIndex((row) => row.dataset.entry === name)
+    const [from, to] = [at(lastChecked.current ?? folder ?? path), at(entry.path)]
+    if (range && from >= 0 && to >= 0) {
+      for (const row of rows.slice(Math.min(from, to), Math.max(from, to) + 1)) next.set(row.dataset.entry!, 'folder' in row.dataset)
+    } else {
+      if (!next.delete(entry.path)) next.set(entry.path, entry.folder)
+      lastChecked.current = entry.path
+    }
+    setChecked(next)
+  }
+  const uncheck = () => { setChecked(new Map()); setSelecting(false) }
+
+  const rename = (entry: Entry) => setForm({ kind: 'rename', value: entry.path, from: [entry] })
+  const duplicate = (entry: Entry) => setForm({ kind: 'copy', value: entry.path.replace(/(\.[^./]+)?$/, '-copy$1'), from: [entry] })
+  const openTabs = (entries: Entry[]) => { for (const entry of entries) if (!entry.folder) choose(entry.path, true) }
+  const folderNames = useMemo(() => {
+    const names = new Set<string>()
+    for (const file of noteIndex.paths) for (let at = folderOf(file).slice(0, -1); at && !names.has(at); at = folderOf(at).slice(0, -1)) names.add(at)
+    return [...names].sort()
+  }, [noteIndex.paths])
 
   function askAiAboutEditor() {
     if (!loaded) return
@@ -539,7 +655,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
 
   return <main className="flex min-h-0 min-w-0 flex-1 flex-col">
     <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-      <button onClick={() => setTreeOpen((value) => !value)} aria-pressed={treeOpen} aria-label="ファイル一覧" title="ファイル一覧"
+      <button onClick={() => setTreeOpen(!treeOpen)} disabled={path === null} aria-pressed={treeOpen} aria-label="ファイル一覧" title="ファイル一覧"
         className={`rounded-lg p-1.5 ${treeOpen ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}><FolderTree className="size-5" aria-hidden /></button>
       <nav aria-label="パンくず" className={`flex min-w-0 items-center gap-1 overflow-x-auto text-xs text-muted ${width < 560 ? 'order-last basis-full' : 'flex-1 basis-0'}`}>
         {pathParts.length > 0 ? pathParts.map((part, idx) => {
@@ -560,18 +676,16 @@ export default function DocsView({ project, path, jump: target, width, visible, 
               )}
             </span>
           )
-        }) : (
-          <span className="truncate text-muted">ファイルを選択してください</span>
-        )}
+        }) : null}
       </nav>
       {width < 560 && <span className="flex-1" />}
       {loaded && !ink && (
         <button onClick={askAiAboutEditor} className="flex items-center gap-1 rounded-lg border border-accent/50 px-2 py-1.5 text-xs text-accent hover:bg-accent/10"
-          title="選択範囲（またはカーソル周辺）だけを新しいチャットへ渡す">
+          aria-label="AIに聞く" title="AIに聞く">
           <Sparkles className="size-3.5" aria-hidden />{width >= 560 && <span>AIに聞く</span>}
         </button>
       )}
-      {deck && <button aria-label="発表" onClick={() => setPresenting(deck)} title={dirty ? '保存済みの内容で発表します' : '発表者ビューを開く'}
+      {deck && <button aria-label="発表" onClick={() => setPresenting(deck)} title={dirty ? '保存済みの内容で発表します' : '発表'}
         className="flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-sm text-muted hover:text-fg">
         <Presentation className="size-4" aria-hidden />{width >= 560 && <span>発表</span>}
       </button>}
@@ -636,9 +750,8 @@ export default function DocsView({ project, path, jump: target, width, visible, 
 
     <div className="flex min-h-0 flex-1">
       {treeOpen && <aside aria-label="ファイル一覧" style={widthVar('tree', tree.width)}
-        onDragOver={(e) => { if (canEdit) e.preventDefault() }}
-        onDrop={(e) => { if (canEdit && e.dataTransfer.files.length) { e.preventDefault(); void uploadFiles(e.dataTransfer.files) } }}
-        className={`flex shrink-0 flex-col border-r border-border ${roomy ? 'w-[var(--tree-w)]' : 'w-full'}`}>
+        onKeyDown={(event) => { if (event.key === 'Escape' && (checked.size || selecting)) { event.preventDefault(); uncheck() } }}
+        className={`flex shrink-0 flex-col border-r border-border ${roomy ? 'w-[var(--tree-w)]' : besideFile ? 'w-[var(--tree-w)] max-w-[45%]' : 'w-full'}`}>
         <>
           <div className="flex border-b border-border text-[11px]" role="tablist" aria-label="サイドバーの切り替え">
             {([
@@ -654,8 +767,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
 
           {sideTab === 'outline' ? (
             <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
-              {!loaded ? <p className="p-2 text-muted">ファイルを開くと見出しや関数一覧を表示します</p>
-                : outline.length === 0 ? <p className="p-2 text-muted">見出し・シンボルはありません</p>
+              {outline.length === 0 ? <p className="p-2 text-muted">見出し・シンボルはありません</p>
                 : <ul className="space-y-0.5">
                   {outline.map((item, idx) => (
                     <li key={idx}>
@@ -670,28 +782,30 @@ export default function DocsView({ project, path, jump: target, width, visible, 
                 </ul>}
             </div>
           ) : <>
-            <div className="flex flex-wrap items-center gap-0.5 border-b border-border px-1.5 py-1">
-              {canEdit && <>
+            {canEdit && <div className="flex flex-wrap items-center gap-0.5 border-b border-border px-1.5 py-1">
                 <input ref={uploadInput} type="file" multiple hidden onChange={(e) => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} />
                 <button onClick={() => setForm({ kind: 'file', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいファイル" title="新しいファイル"><FilePlus className="size-4" aria-hidden /></button>
                 <button onClick={() => void createInkNote()} className={icon} aria-label="新しい手書きノート" title="新しい手書きノート（.ink.svg）"><PenTool className="size-4" aria-hidden /></button>
                 <button onClick={() => setForm({ kind: 'folder', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいフォルダ" title="新しいフォルダ"><FolderPlus className="size-4" aria-hidden /></button>
-                <button onClick={() => uploadInput.current?.click()} disabled={uploading} className={icon} aria-label="ファイルをアップロード" title="ファイルをアップロード（ドラッグ＆ドロップ可）"><Upload className="size-4" aria-hidden /></button>
+                <button onClick={() => uploadInput.current?.click()} disabled={uploading} className={icon} aria-label="ファイルをアップロード" title="ファイルをアップロード"><Upload className="size-4" aria-hidden /></button>
                 <span className="mx-1 h-4 w-px bg-border" aria-hidden />
-                <button onClick={() => { if (path) setForm({ kind: 'copy', value: path.replace(/(\.[^./]+)?$/, '-copy$1') }) }} disabled={!path || !!folder} className={icon} aria-label="複製" title="ファイルを複製"><CopyPlus className="size-4" aria-hidden /></button>
-                <button onClick={() => { const target = folder ?? path; if (target) setForm({ kind: 'rename', value: target }) }} disabled={!folder && !path} className={icon}
+                <button onClick={() => { if (path) duplicate({ path, folder: false }) }} disabled={!path || !!folder} className={icon} aria-label="複製" title="ファイルを複製"><CopyPlus className="size-4" aria-hidden /></button>
+                <button onClick={() => rename(current[0])} disabled={!folder && !path} className={icon}
                   aria-label={folder ? 'フォルダを改名・移動' : '改名・移動'} title={folder ? `フォルダ「${folder}」を改名・移動` : '改名・移動'}><Pencil className="size-4" aria-hidden /></button>
-                <button onClick={() => void remove()} disabled={!folder && !path} className={icon}
+                <button onClick={() => void remove(current)} disabled={!folder && !path} className={icon}
                   aria-label={folder ? 'フォルダを削除' : '削除'} title={folder ? `フォルダ「${folder}」を削除` : '削除'}><Trash2 className="size-4" aria-hidden /></button>
-              </>}
-              <span className="flex-1" />
-              <button onClick={() => setVersion((value) => value + 1)} className={icon} aria-label="ファイル一覧を更新" title="ファイル一覧を更新"><RefreshCw className="size-4" aria-hidden /></button>
-            </div>
+            </div>}
             <div className="space-y-1.5 border-b border-border p-2">
-              <label className="flex items-center gap-2 text-xs text-muted" title=". で始まるファイル・フォルダを一覧に表示します。秘密情報などのアクセス制限は変わりません。">
-                <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
+              <div className="-my-0.5 flex items-center">
+              <label className="mr-auto flex items-center gap-2 text-xs text-muted" title=". で始まるファイル・フォルダ">
+                <input type="checkbox" checked={showHidden} onChange={(event) => { setShowHidden(event.target.checked); remember({ showHidden: event.target.checked }) }} />
                 ドットファイルを表示
               </label>
+              <button onClick={() => { if (selecting || checked.size) uncheck(); else setSelecting(true) }} aria-pressed={selecting || checked.size > 0} aria-label="選択" title="選択"
+                className={`${icon} ${selecting || checked.size ? 'bg-raised text-fg' : ''}`}><ListChecks className="size-4" aria-hidden /></button>
+              <button onClick={() => closeFolders(project)} className={icon} aria-label="すべて折りたたむ" title="すべて折りたたむ"><ChevronsDownUp className="size-4" aria-hidden /></button>
+              <button onClick={refreshFiles} className={icon} aria-label="ファイル一覧を更新" title="ファイル一覧を更新"><RefreshCw className="size-4" aria-hidden /></button>
+              </div>
               <input type="search" aria-label="ノートを検索" placeholder="ファイル名・本文・ノートを検索" value={query}
                 onChange={(event) => setQuery(event.target.value)} className="w-full rounded border border-border bg-bg px-2 py-1 text-xs" />
               {indexError && <p role="alert" className="text-xs text-danger">{indexError}</p>}
@@ -719,27 +833,37 @@ export default function DocsView({ project, path, jump: target, width, visible, 
             </div>
             {form && <form onSubmit={(event) => { event.preventDefault(); void submitForm() }} className="flex flex-col gap-1.5 border-b border-border p-2">
               <label className="text-xs text-muted" htmlFor="docs-path">
-                {form.kind === 'file' ? '新しいファイルのパス' : form.kind === 'folder' ? '新しいフォルダのパス' : form.kind === 'copy' ? '複製先のパス' : '新しいパス'}（プロジェクトからの相対パス）
+{FORM[form.kind].label}
               </label>
               <input id="docs-path" autoFocus value={form.value} onChange={(event) => setForm({ ...form, value: event.target.value })}
-                placeholder={form.kind === 'folder' ? 'docs/notes' : 'docs/notes.md'}
+                placeholder={form.kind === 'move' ? '（一番上）' : undefined} list={form.kind === 'move' ? `folders-${project}` : undefined}
                 className="rounded-lg border border-border bg-bg px-2 py-1 text-sm" />
+              {form.kind === 'move' && <datalist id={`folders-${project}`}>{folderNames.map((name) => <option key={name} value={name} />)}</datalist>}
               <div className="flex justify-end gap-2 text-sm">
                 <button type="button" onClick={() => setForm(null)} className="px-2 py-1 text-muted">やめる</button>
-                <button type="submit" className="rounded-lg bg-accent px-3 py-1 text-accent-fg">{form.kind === 'rename' ? '変更' : form.kind === 'copy' ? '複製' : '作成'}</button>
+                <button type="submit" className="rounded-lg bg-accent px-3 py-1 text-accent-fg">{FORM[form.kind].button}</button>
               </div>
             </form>}
-            <div className="min-h-0 flex-1 overflow-y-auto py-1">
-              <Tree project={project} path="" depth={0} version={version} selected={folder ?? path} onSelect={choose} onFolder={setFolder} showHidden={showHidden} />
+            {(selecting || checked.size > 0) && <div role="toolbar" aria-label="選択した項目の操作" className="flex items-center gap-0.5 border-b border-border bg-accent/5 px-2 py-1 text-xs">
+              <span role="status" className="mr-auto whitespace-nowrap">{checked.size}件を選択</span>
+              <button onClick={() => { openTabs(selected); uncheck() }} disabled={!selected.some((item) => !item.folder)} className={icon} aria-label="選択したファイルを新しいタブで開く" title="新しいタブで開く"><ExternalLink className="size-4" aria-hidden /></button>
+              {canEdit && <button onClick={() => setForm({ kind: 'move', value: '', from: selected })} disabled={!checked.size} className={icon} aria-label="選択した項目を移動" title="移動"><FolderInput className="size-4" aria-hidden /></button>}
+              {canEdit && <button onClick={() => void remove(selected)} disabled={!checked.size} className={icon} aria-label="選択した項目を削除" title="削除"><Trash2 className="size-4" aria-hidden /></button>}
+              <button onClick={uncheck} className={icon} aria-label="選択をやめる" title="選択をやめる"><X className="size-4" aria-hidden /></button>
+            </div>}
+            <div ref={list} className="min-h-0 flex-1 overflow-y-auto py-1"
+              onDragOver={(event) => { if (canEdit && (event.dataTransfer.types.includes(FILE_DRAG) || event.dataTransfer.types.includes('Files'))) event.preventDefault() }}
+              onDrop={(event) => { if (canEdit) { event.preventDefault(); dropped(event.dataTransfer, '') } }}>
+              <Tree project={project} path="" depth={0} version={listVersion} selected={folder ?? path} onSelect={choose} onFolder={setFolder} showHidden={showHidden}
+                checked={checked} checking={selecting || checked.size > 0} onCheck={check} onMenu={(entry, at) => setMenu({ entry, at })} onDrop={canEdit ? dropped : null} />
             </div>
           </>}
         </>
       </aside>}
 
-      {treeOpen && roomy && <Resizer label="ファイル一覧の幅" edge="right" width={tree.width} limits={TREE} others={sideWidth}
+      {treeOpen && besideFile && <Resizer label="ファイル一覧の幅" edge="right" width={tree.width} limits={TREE} others={sideWidth}
         onChange={tree.setWidth} onReset={tree.reset} />}
-      <div className={`min-h-0 min-w-0 flex-1 ${treeOpen && !roomy ? 'hidden' : 'flex'}`}>
-        {!path && <p className="p-4 text-sm text-muted">ファイルを選択すると、ここで編集できます</p>}
+      <div className={`min-h-0 min-w-0 flex-1 ${treeOpen && !besideFile ? 'hidden' : 'flex'}`}>
         {path && loading && !loaded && <p className="p-4 text-sm text-muted">読み込み中…</p>}
         {other && (other.kind === 'image' && !other.tooLarge
           ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}><ImageView src={api.imageUrl(project, other.path, version)} name={other.path} /></Suspense>
@@ -809,6 +933,32 @@ export default function DocsView({ project, path, jump: target, width, visible, 
         </>}
       </div>
     </div>
+    {menu && (() => {
+      const { entry } = menu
+      const many = checked.has(entry.path) && checked.size > 1
+      const run = (action: () => void) => () => { setMenu(null); action() }
+      return <Menu at={menu.at} label={many ? `${checked.size}件の操作` : `${shortName(entry.path)} の操作`} onClose={() => setMenu(null)}>
+        {many ? <MenuItem icon={ExternalLink} label="新しいタブで開く" disabled={!selected.some((item) => !item.folder)} onClick={run(() => { openTabs(selected); uncheck() })} />
+          : entry.folder ? canEdit && <>
+            <MenuItem icon={FilePlus} label="この中に新しいファイル" onClick={run(() => { setFolderOpen(project, entry.path, true); setForm({ kind: 'file', value: `${entry.path}/` }) })} />
+            <MenuItem icon={FolderPlus} label="この中に新しいフォルダ" onClick={run(() => { setFolderOpen(project, entry.path, true); setForm({ kind: 'folder', value: `${entry.path}/` }) })} />
+          </> : <>
+            <MenuItem icon={ArrowRight} label="開く" onClick={run(() => open(entry.path))} />
+            <MenuItem icon={ExternalLink} label="新しいタブで開く" onClick={run(() => choose(entry.path, true))} />
+            <MenuItem icon={Columns2} label="横に並べて開く" onClick={run(() => { shell.open({ kind: 'file', project, ref: entry.path }, 'beside') })} />
+          </>}
+        {!many && <MenuItem icon={CheckSquare} label={checked.has(entry.path) ? '選択を外す' : '選択'} onClick={run(() => check(entry, false))} />}
+        {(canEdit || (!many && !entry.folder)) && <MenuLine />}
+        {canEdit && <MenuItem icon={FolderInput} label="移動…" onClick={run(() => setForm({ kind: 'move', value: '', from: many ? selected : [entry] }))} />}
+        {canEdit && !many && <MenuItem icon={Pencil} label="改名…" onClick={run(() => rename(entry))} />}
+        {canEdit && !many && !entry.folder && <MenuItem icon={CopyPlus} label="複製…" onClick={run(() => duplicate(entry))} />}
+        {!many && !entry.folder && <MenuItem icon={Download} label="ダウンロード" onClick={run(() => {
+          const link = document.createElement('a')
+          link.href = api.downloadUrl(project, entry.path); link.download = shortName(entry.path); link.click()
+        })} />}
+        {canEdit && <><MenuLine /><MenuItem icon={Trash2} danger label="削除…" onClick={run(() => void remove(many ? selected : [entry]))} /></>}
+      </Menu>
+    })()}
     {presenting && createPortal(<Suspense fallback={null}><Presenter spec={presenting} onClose={() => setPresenting(null)} /></Suspense>, document.body)}
   </main>
 }

@@ -10,7 +10,7 @@ import { askToNotify } from '../notify'
 import ApprovalCard from './ApprovalCard'
 import ContextPanel from './ContextPanel'
 import { dictationUnavailable, LANGUAGES, saveLanguage, savedLanguage, useDictation } from '../dictation'
-import { spaceHoldSettings, useSpaceHold } from '../spaceHold'
+import { useSpaceHold } from '../spaceHold'
 import ExecutorPicker, { firstTarget, startTarget, usable } from './ExecutorPicker'
 import type { Shell } from '../shell'
 import type { Place, Tab } from '../spaces'
@@ -162,7 +162,6 @@ export default function ChatView(props: Props) {
     onStop: () => dictation.stop(),
     onCancel: () => dictation.cancel(),
   })
-  const holdHint = !localVoiceBlocked && spaceHoldSettings().enabled
   useEffect(() => writeInput(slot, input), [slot, input])
   const [sending, setSending] = useState(false)
   const [pending, setPending] = useState<Pending[]>(() => (pendingFiles.get(slot) ?? []).map(fromInfo))
@@ -537,11 +536,10 @@ export default function ChatView(props: Props) {
               ) : (
                 <>
                   <p className="break-words text-lg text-fg">{mode === 'code' ? (project ? `${project} で何をしますか` : 'プロジェクトを選んでください') : '何でも聞いてください'}</p>
-                  <p className="mt-1 text-sm">「{MODE[mode].label}」: {MODE[mode].about}。</p>
                   {mode === 'code' && project && config?.capabilities?.includes('workflows') && (
                     <button onClick={() => shell.open({ kind: 'graph', project, ref: null }, 'tab', tab.id)}
                       className="mt-4 inline-flex items-center gap-2 rounded-xl border border-border px-3 py-2 text-left text-sm hover:border-accent">
-                      <Workflow className="size-4 shrink-0 text-accent" aria-hidden />計画・レビュー・自動チェックまで任せるならグラフ
+                      <Workflow className="size-4 shrink-0 text-accent" aria-hidden />グラフで進める
                     </button>
                   )}
                   {!conversationId && (
@@ -686,7 +684,7 @@ export default function ChatView(props: Props) {
           }} />
           <button onClick={() => picker.current?.click()} disabled={!!live || sending || pending.length >= 10}
             className="rounded-xl p-2 text-muted hover:text-fg disabled:opacity-40" aria-label="ファイルを添付"
-            title={live ? '応答中は添付できません' : 'ファイルを添付（ドラッグ＆ドロップ・画像の貼り付けもできます）'}>
+            title={live ? '応答中は添付できません' : 'ファイルを添付'}>
             <Paperclip className="size-5" aria-hidden />
           </button>
           <button onClick={() => dictation.toggle()} disabled={!!voiceBlocked} aria-pressed={dictation.listening}
@@ -728,7 +726,7 @@ export default function ChatView(props: Props) {
             }}
             rows={Math.min(8, Math.max(1, input.split('\n').length))}
             placeholder={live && canInput ? '作業中の追加指示を入力' : !target ? '実行元とモデルを選んでください'
-              : holdHint && !touch && props.width >= 560 ? 'メッセージを入力（スペース長押しで話す）' : 'メッセージを入力'}
+              : 'メッセージを入力'}
             className="max-h-60 min-h-[2.25rem] flex-1 resize-none bg-transparent px-2 py-1.5 outline-none"
           />
           {live && (

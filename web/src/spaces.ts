@@ -289,6 +289,53 @@ export function moveTab(state: State, id: string, spaceId: string, before?: stri
   }))
 }
 
+/** A second tab at the same place, next to the first and shown in its pane. */
+export function duplicate(state: State, id: string): State {
+  const found = findTab(state, id)
+  if (!found) return state
+  const tab = makeTab(found.tab)
+  const next = withSpace(state, found.space.id, (space) => {
+    const tabs = [...space.tabs]
+    tabs.splice(tabs.findIndex((item) => item.id === id) + 1, 0, tab)
+    return { ...space, tabs }
+  })
+  return show(next, tab.id, id)
+}
+
+const shape = (node: Node): string => typeof node === 'string' ? '.' : `(${shape(node.a)}${node.dir}${shape(node.b)})`
+
+/** Whether both have the same spaces, tabs and split; which tab a pane shows and what a tab shows don't matter. */
+export function sameArrangement(a: State, b: State): boolean {
+  const order = (state: State) => JSON.stringify(state.spaces.map((space) => [space.id, space.tabs.map((tab) => tab.id)]))
+  if (order(a) !== order(b)) return false
+  return b.spaces.every((space) => {
+    const [before, after] = [a.layouts[space.id].root, b.layouts[space.id].root]
+    if (shape(before) !== shape(after)) return false
+    const [was, now] = [leaves(before), leaves(after)]
+    return was.join() === now.join() || [...was].sort().join() !== [...now].sort().join()  // the same tabs changed places
+  })
+}
+
+/**
+ * Take back the step from `before` to `after`. What tabs show by now stays, and so do spaces and tabs that came
+ * from another device since.
+ */
+export function undo(current: State, before: State, after: State): State {
+  const now = new Map(current.spaces.flatMap((space) => space.tabs.map((tab) => [tab.id, tab] as const)))
+  const known = new Set([...before.spaces, ...after.spaces].flatMap((space) => [space.id, ...space.tabs.map((tab) => tab.id)]))
+  const named = new Map(current.spaces.map((space) => [space.id, space]))
+  const spaces = before.spaces.map((space) => ({ ...space, name: named.get(space.id)?.name ?? space.name, color: named.get(space.id)?.color ?? space.color,
+    tabs: space.tabs.map((tab) => now.get(tab.id) ?? tab) }))
+  for (const space of current.spaces) {
+    const fresh = space.tabs.filter((tab) => !known.has(tab.id))
+    const target = spaces.find((item) => item.id === space.id)
+    if (target) target.tabs = [...target.tabs, ...fresh]
+    else if (!known.has(space.id)) spaces.push({ ...space, tabs: fresh })
+    else if (fresh.length) spaces[0].tabs = [...spaces[0].tabs, ...fresh]
+  }
+  return normalize({ spaces, current: before.current, layouts: { ...current.layouts, ...before.layouts } })
+}
+
 export const switchTo = (state: State, id: string): State => normalize({ ...state, current: id })
 export const addSpace = (state: State, name: string, color: string): State => {
   const space = makeSpace(name, color)

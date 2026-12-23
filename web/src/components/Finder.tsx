@@ -66,7 +66,7 @@ export default function Finder({ shell, project, onOpen, overlay, autoFocus = fa
     }
     if (project) for (const kind of kinds) if (found(`${KIND[kind].label} ${project}`)) {
       const Icon = KIND[kind].icon
-      out.push({ key: `k:${kind}`, group: shortName(project), label: kind === 'chat' ? '新しいチャット' : KIND[kind].label, detail: KIND[kind].about, icon: <Icon className={icon} />,
+      out.push({ key: `k:${kind}`, group: shortName(project), label: kind === 'chat' ? '新しいチャット' : KIND[kind].label, icon: <Icon className={icon} />,
         run: (how) => onOpen({ kind, project, ref: null }, how) })
     }
     for (const path of files) out.push({ key: `f:${path}`, group: 'ファイル', label: path, icon: <File className={icon} />, run: (how) => onOpen({ kind: 'file', project, ref: path }, how) })
@@ -132,7 +132,6 @@ export default function Finder({ shell, project, onOpen, overlay, autoFocus = fa
       className="flex max-h-[75dvh] w-full max-w-xl flex-col rounded-2xl border border-border bg-bg p-2 shadow-2xl">
       {field}
       <div className="min-h-0 flex-1 overflow-y-auto">{results}</div>
-      <p className="hidden border-t border-border px-3 pt-2 text-xs text-muted md:block">↑↓ で選ぶ・Enter で開く・Ctrl/⌘+Enter で新しいタブに開く</p>
     </div>
     {created}
   </div>
@@ -172,7 +171,7 @@ function Chats({ title, items, shell, onOpen, showProject, ordered, refresh }: {
   return <section>
     <Heading action={<>
       {count > 0 && <button onClick={() => setHidden((value) => !value)} aria-pressed={hidden} className={small}><Eye className="size-3.5" aria-hidden />{hidden ? '非表示の会話を隠す' : `非表示の会話も表示（${count}）`}</button>}
-      {refresh && shell.discover && <button onClick={shell.discover} disabled={shell.discovering} title="Codex・Claude Code の端末で始めた会話を探します" className={`${small} disabled:opacity-50`}>
+      {refresh && shell.discover && <button onClick={shell.discover} disabled={shell.discovering} className={`${small} disabled:opacity-50`}>
         <RefreshCw className={`size-3.5 ${shell.discovering ? 'animate-spin' : ''}`} aria-hidden />会話一覧を更新</button>}
     </>}>{title}</Heading>
     <ChatList items={shown} shell={shell} showProject={showProject} ordered={ordered} onOpen={(item, how) => onOpen(chatPlace(item), how)} />
@@ -208,7 +207,7 @@ function Root({ shell, projects, onOpen, onDialog }: {
     <button onClick={(event) => onOpen({ kind: 'chat', project: null, ref: null }, event.ctrlKey || event.metaKey ? 'tab' : 'here')}
       className="mt-3 flex w-full items-center gap-3 rounded-xl border border-dashed border-border px-3.5 py-3 text-left hover:border-accent">
       <MessageSquarePlus className="size-5 shrink-0 text-accent" aria-hidden />
-      <span><span className="block text-sm font-medium">プロジェクトなしで新しいチャット</span><span className="block text-xs text-muted">ファイルを使わない相談や質問に</span></span>
+      <span className="text-sm font-medium">プロジェクトなしで新しいチャット</span>
     </button>
     <Chats title="ピン留め" items={pinned} shell={shell} onOpen={onOpen} showProject ordered />
     <Chats title="最近のチャット" refresh items={recent} shell={shell} onOpen={onOpen} showProject />
@@ -247,13 +246,12 @@ function ProjectHome({ project, shell, kinds, onOpen }: { project: string; shell
   return <>
     <ul className="mt-4 grid gap-2 grid-cols-[repeat(auto-fill,minmax(min(100%,10.5rem),1fr))]">
       {kinds.map((kind) => {
-        const { icon: Icon, label, about } = KIND[kind]
+        const { icon: Icon, label } = KIND[kind]
         return <li key={kind}><button onClick={(event) => onOpen({ kind, project, ref: null }, event.ctrlKey || event.metaKey ? 'tab' : 'here')}
           onAuxClick={(event) => { if (event.button === 1) onOpen({ kind, project, ref: null }, 'tab') }}
           className="flex h-full w-full flex-col items-start gap-1 rounded-xl border border-border px-3.5 py-3 text-left hover:border-accent">
           <Icon className="mb-0.5 size-5 text-accent" aria-hidden />
           <span className="text-sm font-medium">{kind === 'chat' ? '新しいチャット' : label}{kind === 'git' && info?.git?.changes ? <span className="ml-1.5 text-xs font-normal text-muted">{info.git.changes}件</span> : null}</span>
-          <span className="text-xs leading-relaxed text-muted">{about}</span>
         </button></li>
       })}
     </ul>

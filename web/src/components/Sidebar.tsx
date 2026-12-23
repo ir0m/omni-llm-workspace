@@ -1,6 +1,6 @@
 /** The user's spaces and their tabs (vertical, like Arc): the only place that lists what is open. */
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Columns2, KeyRound, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plus, Rows2, Search, Settings, ShieldAlert, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Columns2, CopyPlus, KeyRound, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plus, Rows2, Search, Settings, ShieldAlert, Trash2, Undo2, X } from 'lucide-react'
 import type { InboxApproval } from '../api'
 import { COLORS, type Space, type State, type Tab } from '../spaces'
 import { Resizer, SIDEBAR, widthVar } from '../resize'
@@ -20,6 +20,7 @@ export type TabActions = {
   move: (id: string, space: string, before?: string) => void
   drag: (id: string | null) => void
   rename: (id: string, name: string) => void
+  duplicate: (id: string) => void
 }
 
 type Props = {
@@ -43,6 +44,8 @@ type Props = {
   notice: string | null
   onSearch: () => void
   onNewTab: () => void
+  /** null: nothing to take back */
+  onUndo: (() => void) | null
   onApproval: (item: InboxApproval) => void
   onSpace: (id: string) => void
   onAddSpace: () => string
@@ -103,6 +106,7 @@ export default function Sidebar(props: Props) {
             if (event.key === 'Escape') setNaming(null)
           }} className="min-w-0 flex-1 rounded border border-accent bg-bg px-1.5 py-0.5 text-sm outline-none" />
           : <h2 onDoubleClick={() => rename(space)} title={space.name} className="min-w-0 flex-1 truncate text-sm font-semibold">{space.name}</h2>}
+        <button onClick={props.onUndo ?? undefined} disabled={!props.onUndo} aria-label="配置を元に戻す" title="配置を元に戻す（Alt+Z）" className="shrink-0 rounded p-1 text-muted hover:text-fg disabled:opacity-30"><Undo2 className="size-4" aria-hidden /></button>
         <button onClick={(event) => setSpaceMenu(below(event.currentTarget))} aria-label="スペースの操作" className="shrink-0 rounded p-1 text-muted hover:text-fg"><MoreHorizontal className="size-4" aria-hidden /></button>
       </div>
 
@@ -223,6 +227,7 @@ function TabRow({ tab, above, next, afterNext, mixed, space, state, shown, focus
       {wide && <MenuItem icon={Columns2} label="右に並べる" onClick={run(() => actions.split(tab.id, 'right'))} />}
       {wide && <MenuItem icon={Rows2} label="下に並べる" onClick={run(() => actions.split(tab.id, 'bottom'))} />}
       <MenuItem icon={Pencil} label="名前を変更" onClick={run(rename)} />
+      <MenuItem icon={CopyPlus} label="新しいタブに複製" onClick={run(() => actions.duplicate(tab.id))} />
       <MenuItem icon={ArrowUp} label="上へ移動" disabled={!above} onClick={run(() => actions.move(tab.id, space.id, above))} />
       <MenuItem icon={ArrowDown} label="下へ移動" disabled={!next} onClick={run(() => actions.move(tab.id, space.id, afterNext))} />
       {state.spaces.length > 1 && <MenuLine />}
