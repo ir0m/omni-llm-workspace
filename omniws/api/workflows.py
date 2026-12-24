@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .. import app_settings, projects
+from ..agents import policy
+from ..agents.base import Decision
 from ..engine.harness import VERIFY_CONTRACTS_KEY
 from ..engine.presets import PRESET_CATALOG
 
@@ -22,6 +24,9 @@ router = APIRouter(prefix="/api/workflows")
 
 def _sse(event_id: int, name: str, data: dict[str, Any]) -> str:
     return f"id: {event_id}\nevent: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+Gate = Literal["plan_gate", "finish_gate"]
 
 
 class ModelTargetBody(BaseModel):
@@ -46,7 +51,19 @@ class CreateWorkflowBody(BaseModel):
     max_parallel: int = Field(default=2, ge=1, le=10)
     use_worktree: bool = False
     approval_mode: Literal["ask", "auto_edit", "auto"] | None = None
+    # The gates that pass by themselves when their conditions are met
+    auto_approve: list[Gate] = Field(default_factory=list, max_length=2)
     conversation_id: str | None = Field(default=None, max_length=36)
+
+
+class PermissionsBody(BaseModel):
+    approval_mode: Literal["ask", "auto_edit", "auto"] | None = None
+    auto_approve: list[Gate] | None = Field(default=None, max_length=2)
+
+
+class AnswerBody(BaseModel):
+    outcome: Literal["allow", "allow_always", "deny"]
+    message: str | None = Field(default=None, max_length=4000)
 
 
 class GateDecisionBody(BaseModel):
@@ -108,7 +125,8 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         "max_review_rounds": body.max_review_rounds,
         "max_parallel": body.max_parallel,
         "use_worktree": body.use_worktree,
-        "approval_mode": body.approval_mode,
+        "approval_mode": policy.clamp(body.approval_mode, state.settings),
+        "auto_approve": body.auto_approve,
     }
     snap = state.workflows.create_and_start(
         kind=body.kind,
@@ -159,6 +177,37 @@ async def workflow_events(workflow_id: str, request: Request, after: int = 0):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/{workflow_id}/output")
+async def workflow_output(workflow_id: str, request: Request):
+    """Every turn of the models (text, thoughts, edits, commands, decisions) and every check, oldest first."""
+    if await run_in_threadpool(request.app.state.workflows.get, workflow_id) is None:
+        raise HTTPException(status_code=404, detail="workflow_not_found")
+    return {"entries": await run_in_threadpool(request.app.state.workflows.output, workflow_id)}
+
+
+@router.put("/{workflow_id}/permissions")
+async def set_permissions(workflow_id: str, body: PermissionsBody, request: Request):
+    workflows = request.app.state.workflows
+    snap = await run_in_threadpool(workflows.get, workflow_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="workflow_not_found")
+    if snap.status in ("complete", "failed", "cancelled"):
+        raise HTTPException(status_code=409, detail="終わったグラフの権限は変更できません")
+    try:
+        changed = workflows.set_permissions(workflow_id, approval_mode=body.approval_mode, auto_approve=body.auto_approve)
+    except (RuntimeError, ValueError):  # its gate was answered at the same moment
+        raise HTTPException(status_code=409, detail="状態が変わりました。もう一度お試しください")
+    return changed.to_dict(include_steps=True)
+
+
+@router.post("/{workflow_id}/permissions/{request_id}")
+async def answer_permission(workflow_id: str, request_id: str, body: AnswerBody, request: Request):
+    """The answer to an operation an agent asks for. "allow_always" is remembered for this run."""
+    if not request.app.state.workflows.answer(workflow_id, request_id, Decision(body.outcome, body.message)):
+        raise HTTPException(status_code=404, detail="request_not_found")
+    return {"ok": True}
 
 
 @router.post("/{workflow_id}/gate")

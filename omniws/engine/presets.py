@@ -139,6 +139,12 @@ class WorkflowRuntime(Protocol):
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]: ...
 
 
+def verdict_text(evaluation: dict[str, Any]) -> str:
+    if evaluation.get("unclear") or evaluation.get("verdict") not in ("pass", "revise"):
+        return "合否を読み取れませんでした"
+    return "合格" if evaluation["verdict"] == "pass" else "要修正"
+
+
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
 
@@ -171,8 +177,14 @@ def parse_evaluator_verdict(text: str) -> dict[str, Any]:
 
     lowered = stripped.lower()
     if "revise" in lowered or "要修正" in stripped or "不合格" in stripped:
-        return {"verdict": "revise", "summary": stripped[:600], "issues": [stripped[:600]]}
-    return {"verdict": "pass", "summary": stripped[:600] or "問題なし", "issues": []}
+        return {"verdict": "revise", "summary": stripped[:600], "issues": [stripped[:600]], "unclear": True}
+    # Good enough to show to a person, not to approve by itself
+    return {"verdict": "pass", "summary": stripped[:600] or "問題なし", "issues": [], "unclear": True}
+
+
+def _automatic(ctx: NodeContext) -> bool:
+    """The user let this gate pass by itself (each gate still has its own conditions)."""
+    return ctx.node_id in (ctx.config.get("auto_approve") or [])
 
 
 def _contract_from_config(config: dict[str, Any]) -> VerifyContract | None:
@@ -212,10 +224,12 @@ async def _run_coder_with_optional_verify(
     prompt: str,
     global_max_attempts: int,
     fresh_first_turn: bool = False,
+    task: int | None = None,
 ) -> tuple[bool, str, dict[str, Any], dict[str, Any]]:
     """Run coder turn directly, or wrapped in Verify-Fix loop when a verify contract is configured."""
     contract = _contract_from_config(ctx.config)
     loop_budget = _loop_budget_from_config(ctx.config)
+    about = {"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, "step_seq": ctx.step_seq, "task": task}
 
     if contract is None:
         turn = await runtime.run_turn(
@@ -225,7 +239,7 @@ async def _run_coder_with_optional_verify(
             mode="code",
             fresh_session=fresh_first_turn,
             budget=loop_budget.run_budget,
-            metadata={"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, "attempt": 1},
+            metadata={**about, "attempt": 1},
         )
         ok = turn.status == "complete"
         summary = (turn.text.strip().splitlines()[0] if turn.text.strip() else turn.status)[:200]
@@ -239,14 +253,14 @@ async def _run_coder_with_optional_verify(
             mode="code",
             fresh_session=fresh,
             budget=loop_budget.run_budget,
-            metadata={"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, **meta},
+            metadata={**about, **meta},
         )
 
     async def verify_fn(cached_hash: str | None) -> VerifyResult:
         return await runtime.verify(project=project, contract=contract, cached_ok_hash=cached_hash)
 
     async def on_loop_event(ev: LoopEvent) -> None:
-        await ctx.emit("loop", {"node_id": ctx.node_id, "kind": ev.kind, "attempt": ev.attempt, "data": ev.data})
+        await ctx.emit("loop", {"node_id": ctx.node_id, "step_seq": ctx.step_seq, "task": task, "kind": ev.kind, "attempt": ev.attempt, "data": ev.data})
 
     loop_res = await run_verify_fix_loop(
         prompt,
@@ -340,7 +354,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
             mode="chat",
             fresh_session=True,
             budget=RunBudget.from_dict(ctx.config.get("run_budget")),
-            metadata={"workflow_id": ctx.workflow_id, "node_id": "planner"},
+            metadata={"workflow_id": ctx.workflow_id, "node_id": "planner", "step_seq": ctx.step_seq},
         )
         if turn.status != "complete":
             return NodeResult(
@@ -358,6 +372,8 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
         )
 
     async def plan_gate(ctx: NodeContext) -> NodeResult:
+        if ctx.resume_input is None and _automatic(ctx) and str(ctx.state.get("plan") or "").strip():
+            return NodeResult(status="ok", state_patch={"plan_decision": "approve", "plan_feedback": ""}, summary="自動で承認しました")
         if ctx.resume_input is None:
             return NodeResult(
                 status="wait_human",
@@ -365,8 +381,8 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
                 gate=GateSpec(
                     node_id="plan_gate",
                     title="実装計画の承認",
-                    prompt="この計画で実装に進めてよいですか？修正があればコメントを書いて「修正を指示」を選んでください。",
-                    preview=str(ctx.state.get("plan") or "")[:4000],
+                    prompt="この計画で実装に進めてよいですか？",
+                    preview=str(ctx.state.get("plan") or "")[:40_000],
                     options=("approve", "revise", "reject"),
                 ),
             )
@@ -448,7 +464,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
             mode="chat",
             fresh_session=True,
             budget=RunBudget.from_dict(ctx.config.get("run_budget")),
-            metadata={"workflow_id": ctx.workflow_id, "node_id": "evaluator", "review_round": review_round},
+            metadata={"workflow_id": ctx.workflow_id, "node_id": "evaluator", "step_seq": ctx.step_seq, "review_round": review_round},
         )
         if turn.status != "complete":
             return NodeResult(
@@ -467,7 +483,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
                 "review_feedback": feedback if parsed["verdict"] == "revise" else "",
                 "diff_summary": diff_info,
             },
-            summary=f"評価（第{review_round}回）: {parsed['verdict']} · {parsed['summary'][:120]}",
+            summary=f"評価（第{review_round}回）: {verdict_text(parsed)} · {parsed['summary'][:120]}",
             usage=turn.usage,
         )
 
@@ -475,11 +491,16 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
         if ctx.resume_input is None:
             evaluation = ctx.state.get("evaluation") or {}
             diff_info = ctx.state.get("diff_summary") or {}
+            stopped = ("レビューが修正を求めています" if evaluation.get("verdict") != "pass"
+                       else "レビューの結果を読み取れませんでした" if evaluation.get("unclear")
+                       else "変更されたファイルがありません" if not diff_info.get("files") else "")
+            if _automatic(ctx) and not stopped:
+                return NodeResult(status="ok", state_patch={"finish_decision": "approve"}, summary="レビューに合格したため、自動で承認しました")
             preview = "\n\n".join(
                 part
                 for part in (
                     f"作業フォルダ: {ctx.state.get('work_project') or ctx.config['project']}",
-                    f"レビュー結果: {evaluation.get('verdict', 'unknown')} — {evaluation.get('summary', '')}",
+                    f"レビュー結果: {verdict_text(evaluation)} — {evaluation.get('summary', '')}",
                     f"変更ファイル:\n{diff_info.get('status') or '(変更なし)'}",
                 )
                 if part
@@ -490,7 +511,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
                 gate=GateSpec(
                     node_id="finish_gate",
                     title="実装結果の最終確認",
-                    prompt="レビューと検証が完了しました。問題なければ承認して完了してください。追加修正が必要ならコメント付きで「修正を指示」を選んでください。",
+                    prompt=f"自動では承認しませんでした: {stopped}。" if _automatic(ctx) else "この結果で完了にしてよいですか？",
                     preview=preview[:4000],
                     options=("approve", "revise", "reject"),
                 ),
@@ -588,6 +609,7 @@ def build_parallel_fanout_graph(
                     prompt=task_text,
                     global_max_attempts=global_max_attempts,
                     fresh_first_turn=True,
+                    task=idx + 1,
                 )
                 diff_info = await runtime.git_diff_summary(work_project, max_chars=2000)
                 return {
@@ -641,6 +663,10 @@ def build_parallel_fanout_graph(
         )
 
     async def finish_gate(ctx: NodeContext) -> NodeResult:
+        failed = sum(1 for item in ctx.state.get("fanout_results") or [] if not item.get("ok"))
+        stopped = f"{failed}件の作業が失敗しました" if failed else "同じファイルを変更した作業があります" if ctx.state.get("overlapping_files") else ""
+        if ctx.resume_input is None and _automatic(ctx) and not stopped:
+            return NodeResult(status="ok", state_patch={"finish_decision": "approve"}, summary="すべて成功し、変更の重なりもないため、自動で承認しました")
         if ctx.resume_input is None:
             return NodeResult(
                 status="wait_human",
@@ -648,8 +674,8 @@ def build_parallel_fanout_graph(
                 gate=GateSpec(
                     node_id="finish_gate",
                     title="並列タスクの結果確認",
-                    prompt="各 Worktree の結果と競合候補を確認してください。",
-                    preview=str(ctx.state.get("aggregate_report") or "")[:4000],
+                    prompt=f"自動では承認しませんでした: {stopped}。" if _automatic(ctx) else "この結果で完了にしてよいですか？",
+                    preview=str(ctx.state.get("aggregate_report") or "")[:40_000],
                     options=("approve", "reject"),
                 ),
             )

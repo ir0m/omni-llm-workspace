@@ -1,0 +1,249 @@
+"""What a workflow may do by itself, what it asks, and the record of what it did."""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from omniws import workflow_output
+from omniws.agents.base import PermissionRequest
+from omniws.main import create_app
+from omniws.providers.base import ModelInfo
+from omniws.providers.registry import Registry
+
+from .conftest import PASSWORD, FakeProvider, make_settings
+
+PASS = '{"verdict": "pass", "summary": "問題なし", "issues": []}'
+
+
+class Worker:
+    """An agent that edits a file and runs two commands, each only when allowed."""
+
+    id = label = "worker"
+
+    def installed(self) -> bool:
+        return True
+
+    async def list_models(self):
+        return [ModelInfo(id="m1", name="Model 1")]
+
+    async def close(self) -> None:
+        pass
+
+    async def run(self, turn):
+        yield {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "考え中"}}
+        requests = [PermissionRequest("e", "edit", "edit", paths=["new.txt"], diff="+hi"),
+                    PermissionRequest("c1", "execute", "bash", command="npm test -- --a"),
+                    PermissionRequest("c2", "execute", "bash", command="npm test -- --b")]
+        for asked in requests:
+            yield {"sessionUpdate": "tool_call", "toolCallId": asked.tool_call_id, "kind": asked.kind, "title": asked.title,
+                   "command": asked.command, "status": "pending"}
+            allowed = (await turn.ask_permission(asked)).outcome != "deny"
+            if allowed and asked.kind == "edit":
+                (turn.cwd / "new.txt").write_text("hi\n")
+            yield {"sessionUpdate": "tool_call_update", "toolCallId": asked.tool_call_id, "status": "completed" if allowed else "failed",
+                   "output": "PASS" if allowed else ""}
+        yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "できました"}}
+
+
+@pytest.fixture
+def make(tmp_path):
+    """An app with a project; the same data when made again (a restarted server)."""
+    def build(review: str = PASS, **values):
+        settings = make_settings(tmp_path, omni_allow_terminal=True, **values)
+        root = settings.omni_projects_dir / "app"
+        if not root.exists():
+            root.mkdir(parents=True)
+            (root / "a.txt").write_text("a\n")
+            for args in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "init"]):
+                subprocess.run(["git", "-C", str(root), *args], check=True)
+        registry = Registry(settings, {"review": FakeProvider("review", chunks=[review])})
+        return create_app(settings, web_dist=Path("/nonexistent"), registry=registry, agents={"worker": Worker()})
+    return build
+
+
+def login(client: TestClient) -> None:
+    assert client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200
+
+
+def start(client: TestClient, kind: str = "verify-fix", **values) -> str:
+    body = {"kind": kind, "project": "app", "goal": "直す", "coder": {"provider": "worker", "model": "m1"},
+            "planner": {"provider": "review", "model": "m1"}, "evaluator": {"provider": "review", "model": "m1"}, **values}
+    made = client.post("/api/workflows", json=body)
+    assert made.status_code == 202, made.text
+    return made.json()["id"]
+
+
+def until(read, wanted, timeout: float = 10.0):
+    deadline = time.monotonic() + timeout
+    while not wanted(value := read()):
+        assert time.monotonic() < deadline, value
+        time.sleep(0.02)
+    return value
+
+
+def status(client: TestClient, run: str, *wanted: str) -> dict:
+    return until(lambda: client.get(f"/api/workflows/{run}").json(), lambda data: data["status"] in wanted)
+
+
+def asked(client: TestClient) -> dict:
+    return until(lambda: client.get("/api/inbox").json()["approvals"], len)[0]
+
+
+def turns(client: TestClient, run: str) -> list[dict]:
+    return [item for item in client.get(f"/api/workflows/{run}/output").json()["entries"] if item["type"] == "turn"]
+
+
+def test_a_command_waits_for_the_user_and_can_be_remembered(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="auto_edit", verify_command="echo CHECKED")
+        item = asked(client)
+        assert (item["workflow_id"], item["kind"], item["command"], item["node_id"]) == (run, "execute", "npm test -- --a", "coder_verify")
+        # The work so far can be read while it waits
+        [live] = turns(client, run)
+        assert live["status"] == "running" and live["blocks"][0] == {"type": "thinking", "text": "考え中"}
+        url = f"/api/workflows/{run}/permissions/{item['request_id']}"
+        assert client.post(f"/api/workflows/other/permissions/{item['request_id']}", json={"outcome": "allow"}).status_code == 404
+        assert client.post(url, json={"outcome": "allow_always"}).status_code == 200
+        done = status(client, run, "complete", "failed")
+        assert done["status"] == "complete"  # the second command starts the same way
+        assert done["config"]["allow_rules"] == [{"kind": "execute", "prefix": "npm test"}]
+        assert client.post(url, json={"outcome": "allow"}).status_code == 404
+
+        [turn] = turns(client, run)
+        assert turn["status"] == "complete" and turn["prompt"] == "直す"
+        assert [(entry["outcome"], entry["automatic"]) for entry in turn["decisions"]] == [("allow", True), ("allow_always", False), ("allow", True)]
+        assert [block["output"] for block in turn["blocks"] if block["type"] == "tool_call"] == ["PASS"] * 3
+        [check] = [entry for entry in client.get(f"/api/workflows/{run}/output").json()["entries"] if entry["type"] == "check"]
+        assert check["data"]["ok"] and "CHECKED" in check["data"]["output"] and check["attempt"] == 1
+
+
+def test_a_refusal_reaches_the_agent_and_the_record(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="ask")
+        first = asked(client)
+        assert first["kind"] == "edit" and first["diff"] == "+hi"
+        for _ in range(3):
+            item = asked(client)
+            client.post(f"/api/workflows/{run}/permissions/{item['request_id']}", json={"outcome": "deny", "message": "別の方法で"})
+            until(lambda: client.get("/api/inbox").json()["approvals"], lambda items: all(entry["request_id"] != item["request_id"] for entry in items))
+        status(client, run, "complete")
+        [turn] = turns(client, run)
+        assert {block["note"] for block in turn["blocks"] if block["type"] == "tool_call"} == {"拒否: 別の方法で"}
+
+
+def test_permissions_change_while_it_runs_but_never_past_the_limit(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="ask")
+        asked(client)
+        changed = client.put(f"/api/workflows/{run}/permissions", json={"approval_mode": "auto"})
+        assert changed.status_code == 200 and changed.json()["config"]["approval_mode"] == "auto"
+        status(client, run, "complete")
+        assert client.put(f"/api/workflows/{run}/permissions", json={"approval_mode": "ask"}).status_code == 409
+
+
+def test_the_env_limit_holds(make):
+    with TestClient(make(omni_approval_max="auto_edit")) as client:
+        login(client)
+        run = start(client, approval_mode="auto")
+        assert client.get(f"/api/workflows/{run}").json()["config"]["approval_mode"] == "auto_edit"
+        assert asked(client)["kind"] == "execute"
+        client.put(f"/api/workflows/{run}/permissions", json={"approval_mode": "auto"})
+        assert asked(client)["kind"] == "execute"
+
+
+def test_everything_automatic_needs_nobody(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, "plan-code-review", approval_mode="auto", auto_approve=["plan_gate", "finish_gate"])
+        done = status(client, run, "complete", "failed", "waiting_approval")
+        assert done["status"] == "complete", done["pending_gate"] or done["error"]
+        gates = {step["node_id"]: step["summary"] for step in done["steps"] if step["node_type"] == "human_gate"}
+        assert "自動で承認" in gates["plan_gate"] and "自動で承認" in gates["finish_gate"]
+        assert [turn["node_id"] for turn in turns(client, run)] == ["planner", "coder", "evaluator"]
+
+
+@pytest.mark.parametrize(("review", "reason"), [
+    ('{"verdict": "revise", "summary": "不足", "issues": ["境界値"]}', "修正を求めています"),
+    ("たぶん大丈夫です", "読み取れませんでした"),
+])
+def test_the_last_gate_stops_unless_the_review_passed(make, review, reason):
+    with TestClient(make(review)) as client:
+        login(client)
+        run = start(client, "plan-code-review", approval_mode="auto", auto_approve=["plan_gate", "finish_gate"], max_review_rounds=1)
+        waiting = status(client, run, "waiting_approval", "complete", "failed")
+        assert waiting["pending_gate"]["node_id"] == "finish_gate" and reason in waiting["pending_gate"]["prompt"]
+
+
+def test_turning_on_automatic_approval_passes_the_waiting_gate(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, "plan-code-review", approval_mode="auto")
+        assert status(client, run, "waiting_approval")["pending_gate"]["node_id"] == "plan_gate"
+        client.put(f"/api/workflows/{run}/permissions", json={"auto_approve": ["plan_gate"]})
+        waiting = until(lambda: client.get(f"/api/workflows/{run}").json(), lambda data: (data["pending_gate"] or {}).get("node_id") == "finish_gate")
+        assert waiting["status"] == "waiting_approval"
+
+
+def test_planning_never_changes_anything(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, "plan-code-review", approval_mode="auto", planner={"provider": "worker", "model": "m1"})
+        status(client, run, "waiting_approval")
+        [turn] = turns(client, run)
+        assert {entry["outcome"] for entry in turn["decisions"]} == {"deny"}
+        assert not (client.app.state.settings.omni_projects_dir / "app" / "new.txt").exists()
+
+
+def test_stopping_and_restarting_while_it_waits(make):
+    with TestClient(make()) as client:
+        login(client)
+        stopped = start(client, approval_mode="ask")
+        asked(client)
+        assert client.post(f"/api/workflows/{stopped}/cancel").json() == {"cancelled": True}
+        status(client, stopped, "cancelled")
+        assert client.get("/api/inbox").json()["approvals"] == []
+        assert turns(client, stopped)[0]["status"] == "cancelled"
+        waiting = start(client, approval_mode="ask")
+        asked(client)
+    with TestClient(make()) as client:  # the server was restarted
+        login(client)
+        assert client.get(f"/api/workflows/{waiting}").json()["status"] == "interrupted"
+        client.put(f"/api/workflows/{waiting}/permissions", json={"approval_mode": "auto"})
+        assert client.post(f"/api/workflows/{waiting}/resume").status_code == 200
+        status(client, waiting, "complete")
+        assert [turn["status"] for turn in turns(client, waiting)] == ["cancelled", "complete"]
+
+
+def test_long_output_is_shortened_and_a_cut_line_is_skipped(tmp_path):
+    workflow_output.append(tmp_path, "ab-1", {"type": "turn", "blocks": [{"type": "text", "text": "x" * 100_000}]})
+    with (tmp_path / "workflow-output" / "ab-1.jsonl").open("a") as stream:
+        stream.write('{"type": "tu')
+    [entry] = workflow_output.read(tmp_path, "ab-1")
+    assert len(entry["blocks"][0]["text"]) < 31_000 and "省略" in entry["blocks"][0]["text"]
+    workflow_output.append(tmp_path, "../bad", {"type": "turn"})
+    assert workflow_output.read(tmp_path, "../bad") == []
+
+
+def test_parallel_work_asks_at_the_same_time_and_says_which(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, "parallel-fanout", tasks=["作業A", "作業B"], use_worktree=True, approval_mode="auto_edit")
+        items = until(lambda: client.get("/api/inbox").json()["approvals"], lambda found: len(found) == 2)
+        assert sorted(item["task"] for item in items) == [1, 2]
+        # Each names the copy it works in, and still belongs to the project of the run
+        assert len({item["place"] for item in items}) == 2 and {item["project"] for item in items} == {"app"}
+        assert "app" not in {item["place"] for item in items}
+        # "Always" holds for the whole run, so it also answers the same question of the other task
+        url = f"/api/workflows/{run}/permissions/{items[0]['request_id']}"
+        assert client.post(url, json={"outcome": "allow_always"}).status_code == 200
+        data = status(client, run, "waiting_approval")
+        done = until(lambda: turns(client, run), lambda found: len(found) == 2 and all(turn["status"] == "complete" for turn in found))
+        assert {turn["task"] for turn in done} == {1, 2} and data["status"] == "waiting_approval"

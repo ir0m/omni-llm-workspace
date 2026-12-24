@@ -303,7 +303,7 @@ export type InboxRun = { conversation_id: string; conversation_title: string; pr
 export type InboxApproval = InboxRun & {
   request_id: string; kind: string; title: string; command: string | null; paths: string[]; outside_project: boolean
   diff: string | null; plan: string | null
-  workflow_id?: string; workflow_kind?: WorkflowKind; node_id?: string; gate_prompt?: string
+  workflow_id?: string; workflow_kind?: WorkflowKind; node_id?: string; place?: string; task?: number | null; gate_prompt?: string
   gate_options?: ('approve' | 'revise' | 'reject')[]
 }
 export type Inbox = { approvals: InboxApproval[]; working: InboxRun[] }
@@ -311,6 +311,20 @@ export type Inbox = { approvals: InboxApproval[]; working: InboxRun[] }
 export type VerifyContract = { command: string; timeout: number; rubric_path?: string | null }
 export type VerifyContractResponse = { enabled: boolean; contract: VerifyContract | null; suggested: VerifyContract | null }
 
+export type GateId = 'plan_gate' | 'finish_gate'
+export type WorkflowPermissions = { approval_mode: ApprovalMode; auto_approve: GateId[] }
+export type WorkflowTurn = {
+  type: 'turn'; id: string; node_id: string; step_seq: number | null; attempt: number | null; task: number | null
+  project: string; provider: string; model: string; status: 'running' | 'complete' | 'error' | 'cancelled'
+  prompt: string; blocks: Block[]; usage: Usage | null; error: ErrorInfo | null
+  decisions: { kind: string; title: string; outcome: 'allow' | 'allow_always' | 'deny'; automatic: boolean; reason: string | null }[]
+  started_at: number; finished_at: number | null
+}
+export type WorkflowCheck = {
+  type: 'check'; node_id: string; step_seq: number; attempt: number; task: number | null
+  data: { ok: boolean; exit_code: number; timed_out: boolean; duration?: number; output?: string; error_excerpt?: string }
+}
+export type WorkflowEntry = WorkflowTurn | WorkflowCheck
 export type WorkflowKind = 'verify-fix' | 'plan-code-review' | 'parallel-fanout'
 export type WorkflowStatus = 'pending' | 'running' | 'waiting_approval' | 'paused' | 'complete' | 'failed' | 'cancelled' | 'interrupted'
 export type GraphNode = { id: string; label: string; role: 'ai' | 'human' | 'system'; description: string; loop: boolean }
@@ -342,7 +356,7 @@ export type WorkflowCreateInput = {
   coder: Target; planner?: Target | null; evaluator?: Target | null
   verify_command?: string | null; verify_timeout?: number; max_attempts?: number
   max_review_rounds?: number; max_parallel?: number; use_worktree?: boolean
-  approval_mode?: ApprovalMode | null; conversation_id?: string | null
+  approval_mode?: ApprovalMode | null; auto_approve?: GateId[]; conversation_id?: string | null
 }
 
 export type SharedLogEntry = {
@@ -631,6 +645,10 @@ export const api = {
   createWorkflow: (body: WorkflowCreateInput) => request<WorkflowRun>('POST', '/api/workflows', body),
   answerWorkflowGate: (id: string, decision: 'approve' | 'revise' | 'reject', comment = '') =>
     request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/gate`, { decision, comment }),
+  workflowOutput: (id: string) => request<{ entries: WorkflowEntry[] }>('GET', `/api/workflows/${encodeURIComponent(id)}/output`),
+  setWorkflowPermissions: (id: string, value: WorkflowPermissions) => request<WorkflowRun>('PUT', `/api/workflows/${encodeURIComponent(id)}/permissions`, value),
+  answerWorkflowPermission: (id: string, requestId: string, outcome: 'allow' | 'allow_always' | 'deny', message?: string) =>
+    request<{ ok: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/permissions/${requestId}`, { outcome, message: message ?? null }),
   resumeWorkflow: (id: string) => request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/resume`),
   cancelWorkflow: (id: string) => request<{ cancelled: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/cancel`),
   workflowEventsUrl: (id: string) => `/api/workflows/${encodeURIComponent(id)}/events`,

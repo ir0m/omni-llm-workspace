@@ -23,7 +23,7 @@ from omniws.engine.graph import (
 )
 from omniws.engine.harness import RunBudget, VerifyContract, VerifyResult
 from omniws.engine.loop import TurnOutcome
-from omniws.engine.presets import PRESET_CATALOG, ModelTarget, build_preset_graph, parse_evaluator_verdict
+from omniws.engine.presets import PRESET_CATALOG, ModelTarget, build_preset_graph, parse_evaluator_verdict, verdict_text
 from omniws.main import create_app
 from omniws.models import WorkflowRun
 from omniws.workflows import AppWorkflowRuntime
@@ -118,6 +118,9 @@ def test_parse_evaluator_verdict_handles_json_and_fallback():
     assert parsed == {"verdict": "revise", "summary": "境界値漏れ", "issues": ["空配列を確認"]}
     assert parse_evaluator_verdict("問題ありません")["verdict"] == "pass"
     assert parse_evaluator_verdict("要修正: 例外処理が不足")["verdict"] == "revise"
+    # A review without a readable verdict is never shown as passed
+    assert verdict_text(parse_evaluator_verdict("こんにちは")) == "合否を読み取れませんでした"
+    assert verdict_text({"verdict": "pass"}) == "合格" and verdict_text(parsed) == "要修正"
 
 
 # --- Preset graph tests with fake runtime ----------------------------------------------------------------

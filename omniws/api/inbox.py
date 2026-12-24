@@ -14,6 +14,7 @@ from ..runs import RunManager
 
 router = APIRouter(prefix="/api/inbox")
 DIFF_PREVIEW = 2000
+DIFF_FULL = 40_000  # decided from this list, not from a stream of the run
 
 
 @router.get("")
@@ -47,12 +48,21 @@ async def inbox(request: Request):
 
     workflows_mgr = getattr(state, "workflows", None)
     if workflows_mgr is not None:
+        for request_id, item in list(workflows_mgr.pending.items()):
+            asked = item.request
+            approvals.append({
+                "conversation_id": "", "conversation_title": f"グラフ: {item.title}", "project": item.project, "mode": "code",
+                "run_id": item.workflow_id, "request_id": request_id, "kind": asked.kind, "title": asked.title,
+                "command": asked.command, "paths": asked.paths[:20], "outside_project": asked.outside_project,
+                "diff": (asked.diff or "")[:DIFF_FULL] or None, "plan": asked.plan,
+                "workflow_id": item.workflow_id, "node_id": item.node_id, "place": item.place or item.project, "task": item.task,
+            })
         gates = await run_in_threadpool(workflows_mgr.waiting_gates)
         for wf in gates:
             gate = wf.pending_gate or {}
             approvals.append({
                 "conversation_id": wf.conversation_id or "",
-                "conversation_title": f"[ワークフロー] {wf.title}",
+                "conversation_title": f"グラフ: {wf.title}",
                 "project": wf.project,
                 "mode": "code",
                 "run_id": wf.id,

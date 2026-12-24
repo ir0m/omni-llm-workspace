@@ -24,8 +24,10 @@ function alwaysLabel(ask: PermissionAsk): string | null {
   return 'この会話では常に許可'
 }
 
-export default function ApprovalCard({ ask, agent, project, onAnswer }: {
+export default function ApprovalCard({ ask, agent, project, scope = '会話', onAnswer }: {
   ask: PermissionAsk
+  /** Where "always" is remembered */
+  scope?: '会話' | '実行'
   agent: string
   project: string | null
   onAnswer: (outcome: 'allow' | 'allow_always' | 'deny', reason?: string) => Promise<void>
@@ -35,7 +37,7 @@ export default function ApprovalCard({ ask, agent, project, onAnswer }: {
   const [showDiff, setShowDiff] = useState(true)
   const [busy, setBusy] = useState(false)
   const answering = useRef(false)
-  const always = alwaysLabel(ask)
+  const always = alwaysLabel(ask)?.replace('この会話', `この${scope}`)
 
   async function answer(outcome: 'allow' | 'allow_always' | 'deny', reason?: string) {
     if (answering.current) return

@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import blocks, shared_log
+from . import blocks, shared_log, workflow_output
 from .agents import policy
 from .agents.base import Decision, PermissionRequest, Turn
 from .agents.opencode import FREE, PROVIDER_IDS
@@ -127,6 +127,16 @@ class SqlCheckpointStore:
             row.error = copy.deepcopy(snapshot.error)
             row.updated_at = now
 
+    def configure(self, workflow_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+        """The settings are the user's: `save` leaves them alone, so a running graph never undoes a change."""
+        with self.sessions.begin() as session:
+            row = session.get(WorkflowRun, workflow_id)
+            if row is None:
+                return None
+            row.config = {**copy.deepcopy(row.config or {}), **copy.deepcopy(changes)}
+            row.updated_at = now_ms()
+            return copy.deepcopy(row.config)
+
     def find_step(self, idempotency_key: str) -> StepRecord | None:
         with self.sessions() as session:
             row = session.scalar(select(WorkflowStep).where(WorkflowStep.idempotency_key == idempotency_key))
@@ -172,12 +182,48 @@ class SqlCheckpointStore:
                 row.finished_at = record.finished_at
 
 
+@dataclass
+class LiveTurn:
+    """One turn of a model in a workflow, as the screen shows it."""
+
+    meta: dict[str, Any]
+    prompt: str
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    status: str = "running"
+    blocks: list[dict[str, Any]] = field(default_factory=list)
+    usage: dict[str, Any] = field(default_factory=dict)
+    error: dict[str, Any] | None = None
+    # Who allowed what: {"title", "kind", "outcome", "automatic", "reason"}
+    decisions: list[dict[str, Any]] = field(default_factory=list)
+    started_at: int = field(default_factory=now_ms)
+    finished_at: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": "turn", "id": self.id, **self.meta, "status": self.status, "prompt": self.prompt,
+                "blocks": self.blocks, "usage": self.usage or None, "error": self.error, "decisions": self.decisions,
+                "started_at": self.started_at, "finished_at": self.finished_at}
+
+
+@dataclass
+class PendingAsk:
+    workflow_id: str
+    title: str
+    project: str
+    node_id: str
+    request: PermissionRequest
+    future: asyncio.Future
+    cwd: Any
+    place: str = ""  # the folder the turn works in: the project or a copy of it
+    task: int | None = None  # which of the parallel tasks
+
+
 class AppWorkflowRuntime:
     """Connects pure graph presets to existing providers, agents, policy gates, scripts_runner, and worktrees."""
 
-    def __init__(self, app_state: Any, *, approval_mode: str | None = None) -> None:
+    def __init__(self, app_state: Any, *, approval_mode: str | None = None, manager: WorkflowManager | None = None) -> None:
         self.state = app_state
         self.approval_mode = approval_mode
+        self.manager = manager
 
     async def run_turn(
         self,
@@ -205,11 +251,46 @@ class AppWorkflowRuntime:
                 agent = opencode
                 agent_model = opencode.model_ref(target.provider, target.model)
 
-        content: list[dict[str, Any]] = []
+        workflow_id = str(metadata.get("workflow_id") or "")
+        live = LiveTurn(
+            {"step_seq": metadata.get("step_seq"), "node_id": metadata.get("node_id"), "attempt": metadata.get("attempt"),
+             "task": metadata.get("task"), "project": project, "provider": target.provider, "model": target.model},
+            prompt,
+        )
+        content = live.blocks
         usage: dict[str, Any] = {}
 
-        async def consume(iterator: AsyncIterator[dict[str, Any]]) -> TurnOutcome:
+        def emit(name: str, data: dict[str, Any]) -> None:
+            if self.manager is not None:
+                self.manager.emit(workflow_id, name, data)
+
+        def take(update: dict[str, Any]) -> None:
             nonlocal usage
+            if update.get("sessionUpdate") == "usage_update":
+                usage = blocks.merge_usage(usage, update)
+            else:
+                blocks.apply(content, update)
+            emit("turn_update", {"id": live.id, "update": update})
+
+        async def recorded(iterator: AsyncIterator[dict[str, Any]]) -> TurnOutcome:
+            if self.manager is not None:
+                self.manager.turns.setdefault(workflow_id, {})[live.id] = live
+            emit("turn", copy.deepcopy(live.to_dict()))
+            try:
+                outcome = await consume(iterator)
+                live.status, live.error, live.usage = outcome.status, outcome.error, outcome.usage
+                return outcome
+            except asyncio.CancelledError:
+                live.status = "cancelled"
+                raise
+            finally:
+                live.finished_at = now_ms()
+                if self.manager is not None:
+                    await asyncio.shield(asyncio.to_thread(workflow_output.append, settings.omni_data_dir, workflow_id, live.to_dict()))
+                    self.manager.turns.get(workflow_id, {}).pop(live.id, None)
+                emit("turn_finished", {key: value for key, value in live.to_dict().items() if key not in ("blocks", "prompt")})
+
+        async def consume(iterator: AsyncIterator[dict[str, Any]]) -> TurnOutcome:
             it = iterator.__aiter__()
             try:
                 while True:
@@ -230,10 +311,7 @@ class AppWorkflowRuntime:
                     else:
                         update = await it.__anext__()
 
-                    if update.get("sessionUpdate") == "usage_update":
-                        usage = blocks.merge_usage(usage, update)
-                    else:
-                        blocks.apply(content, update)
+                    take(update)
 
                     if tracker is not None:
                         violation = tracker.observe_update(update, usage)
@@ -245,8 +323,6 @@ class AppWorkflowRuntime:
             except BudgetExceededError as exc:
                 text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
                 return TurnOutcome(status="error", text=text, usage=usage, error=exc.violation.to_error_dict())
-            except asyncio.CancelledError:
-                return TurnOutcome(status="cancelled", usage=usage)
             except ProviderError as exc:
                 return TurnOutcome(status="error", usage=usage, error=exc.to_dict())
             except Exception as exc:
@@ -261,15 +337,32 @@ class AppWorkflowRuntime:
                         pass
 
         if agent is not None:
-            clamped_mode = policy.clamp(self.approval_mode, settings)
-            rules: list[dict[str, Any]] = []
-
             async def ask_permission(request: PermissionRequest) -> Decision:
-                verdict, reason = policy.decide(request, clamped_mode, rules, settings, cwd)
-                if verdict == "allow":
-                    return Decision("allow", automatic=True)
-                msg = reason or "自律ワークフロー中は人間承認が必要な操作を自動許可できません"
-                return Decision("deny", message=msg, automatic=True)
+                if mode != "code":
+                    # Plans and reviews only look: no approval level lets them change anything
+                    reads = request.kind in policy.READING and not request.outside_project
+                    verdict, reason = policy.decide(request, "ask", [], settings, cwd) if reads else ("deny", None)
+                    if verdict != "allow":
+                        verdict, reason = "deny", reason or "計画・レビューは読み取りだけです"
+                elif self.manager is not None:
+                    verdict, reason = self.manager.decide(workflow_id, request, cwd)
+                else:
+                    verdict, reason = policy.decide(request, self.approval_mode, [], settings, cwd)
+                    if verdict == "ask":
+                        verdict, reason = "deny", "確認できる利用者がいません"
+                automatic = verdict != "ask"
+                if verdict == "ask":
+                    decision = await self.manager.ask(workflow_id, str(metadata.get("node_id") or ""), request, cwd, place=project, task=metadata.get("task"))
+                    automatic = decision.automatic
+                else:
+                    decision = Decision(verdict, message=reason, automatic=True)
+                live.decisions.append({"kind": request.kind, "title": request.command or ", ".join(request.paths) or request.title,
+                                       "outcome": decision.outcome, "automatic": automatic, "reason": decision.message})
+                emit("turn_decisions", {"id": live.id, "decisions": list(live.decisions)})
+                if decision.outcome == "deny":
+                    take({"sessionUpdate": "tool_call_update", "toolCallId": request.tool_call_id,
+                          "note": f"拒否: {decision.message}" if decision.message else "拒否しました"})
+                return decision
 
             turn = Turn(
                 conversation_id=f"wf-{metadata.get('workflow_id', 'x')}",
@@ -287,7 +380,7 @@ class AppWorkflowRuntime:
                 ask_permission=ask_permission,
                 on_session=lambda _sid: None,
             )
-            return await consume(agent.run(turn))
+            return await recorded(agent.run(turn))
 
         provider = self.state.registry.get(target.provider)
         if provider is None:
@@ -302,7 +395,7 @@ class AppWorkflowRuntime:
             data_dir=settings.omni_data_dir,
             web_search=False,
         )
-        return await consume(provider.stream(request, None))
+        return await recorded(provider.stream(request, None))
 
     async def verify(
         self,
@@ -442,6 +535,78 @@ class WorkflowManager:
         self.runtime_factory = runtime_factory
         self.tasks: dict[str, asyncio.Task] = {}
         self.streams: dict[str, _LiveStream] = {}
+        self.turns: dict[str, dict[str, LiveTurn]] = {}
+        self.pending: dict[str, PendingAsk] = {}
+        self.configs: dict[str, dict[str, Any]] = {}  # of running workflows, as the user last set them
+        self.closing = False
+
+    def emit(self, workflow_id: str, name: str, data: dict[str, Any]) -> None:
+        stream = self.streams.get(workflow_id)
+        if stream is not None:
+            stream.emit(name, data)
+
+    # --- Permissions: what the user chose for this run, which can change while it runs ---
+
+    def decide(self, workflow_id: str, request: PermissionRequest, cwd: Any) -> tuple[str, str | None]:
+        config = self.configs.get(workflow_id) or {}
+        return policy.decide(request, config.get("approval_mode"), config.get("allow_rules") or [], self.state.settings, cwd)
+
+    async def ask(self, workflow_id: str, node_id: str, request: PermissionRequest, cwd: Any,
+                  *, place: str = "", task: int | None = None) -> Decision:
+        config = self.configs.get(workflow_id) or {}
+        request_id = str(uuid.uuid4())
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.pending[request_id] = PendingAsk(workflow_id, str(config.get("title") or ""), str(config.get("project") or ""),
+                                              node_id, request, future, cwd, place, task)
+        self.emit(workflow_id, "permission", {"request_id": request_id, "node_id": node_id})
+        try:
+            return await future
+        finally:
+            self.pending.pop(request_id, None)
+            self.emit(workflow_id, "permission_resolved", {"request_id": request_id})
+
+    def answer(self, workflow_id: str, request_id: str, decision: Decision) -> bool:
+        asked = self.pending.get(request_id)
+        if asked is None or asked.workflow_id != workflow_id or asked.future.done():
+            return False
+        rule = policy.rule_for(asked.request) if decision.outcome == "allow_always" else None
+        asked.future.set_result(decision)
+        if rule is not None:
+            rules = list((self.configs.get(workflow_id) or {}).get("allow_rules") or [])
+            if rule not in rules:
+                self._configure(workflow_id, {"allow_rules": [*rules, rule]})
+        return True
+
+    def _configure(self, workflow_id: str, changes: dict[str, Any]) -> None:
+        config = self.store().configure(workflow_id, changes)
+        if config is None:
+            raise KeyError(workflow_id)
+        if workflow_id in self.configs:
+            self.configs[workflow_id] = config
+        # What waits for an answer may be allowed now
+        for asked in list(self.pending.values()):
+            if asked.workflow_id == workflow_id and not asked.future.done() and self.decide(workflow_id, asked.request, asked.cwd)[0] == "allow":
+                asked.future.set_result(Decision("allow", automatic=True))
+
+    def set_permissions(self, workflow_id: str, *, approval_mode: str | None, auto_approve: list[str] | None) -> WorkflowSnapshot:
+        """Applies from the next operation on, also to what is waiting right now."""
+        changes: dict[str, Any] = {}
+        if approval_mode is not None:
+            changes["approval_mode"] = policy.clamp(approval_mode, self.state.settings)
+        if auto_approve is not None:
+            changes["auto_approve"] = auto_approve
+        self._configure(workflow_id, changes)
+        snap = self.get(workflow_id)
+        assert snap is not None
+        if snap.status == "waiting_approval" and (snap.pending_gate or {}).get("node_id") in (auto_approve or []):
+            # The gate looks again whether it can pass by itself
+            return self.resume(workflow_id)
+        return snap
+
+    def output(self, workflow_id: str) -> list[dict[str, Any]]:
+        entries = workflow_output.read(self.state.settings.omni_data_dir, workflow_id)
+        known = {entry.get("id") for entry in entries}
+        return entries + [workflow_output.trimmed(turn.to_dict()) for turn in list(self.turns.get(workflow_id, {}).values()) if turn.id not in known]
 
     def store(self) -> SqlCheckpointStore:
         return SqlCheckpointStore(self.state.sessions)
@@ -449,7 +614,7 @@ class WorkflowManager:
     def _runtime_for(self, config: dict[str, Any]) -> Any:
         if self.runtime_factory is not None:
             return self.runtime_factory(self.state, config)
-        return AppWorkflowRuntime(self.state, approval_mode=config.get("approval_mode"))
+        return AppWorkflowRuntime(self.state, approval_mode=config.get("approval_mode"), manager=self)
 
     def list(self, *, project: str | None = None, limit: int = 50) -> list[WorkflowSnapshot]:
         return self.store().list(project=project, limit=limit)
@@ -550,7 +715,14 @@ class WorkflowManager:
             if snap is None:
                 stream.mark_complete()
                 return
+            self.configs[workflow_id] = snap.config
             runtime = self._runtime_for(snap.config)
+
+            def on_event(name: str, data: dict[str, Any]) -> None:
+                stream.emit(name, data)
+                if name == "loop" and data.get("kind") == "verify_finished":
+                    workflow_output.append(self.state.settings.omni_data_dir, workflow_id, {**data, "type": "check"})
+
             spec = build_preset_graph(
                 snap.kind,
                 runtime,
@@ -563,8 +735,12 @@ class WorkflowManager:
                     spec,
                     workflow_id,
                     resume_input=resume_input,
-                    on_event=lambda name, data: stream.emit(name, data),
+                    on_event=on_event,
                 )
+                if final.status == "cancelled" and self.closing:
+                    # The server stops, not the user: it can go on from this step later
+                    final.status = "interrupted"
+                    store.save(final)
                 if final.status in ("complete", "failed"):
                     try:
                         await asyncio.to_thread(
@@ -580,6 +756,8 @@ class WorkflowManager:
                     except Exception:
                         log.exception("recording workflow shared log failed")
             finally:
+                self.configs.pop(workflow_id, None)
+                self.turns.pop(workflow_id, None)
                 stream.mark_complete()
 
         self.tasks[workflow_id] = asyncio.create_task(runner_task())
@@ -591,7 +769,7 @@ class WorkflowManager:
             if snap is not None:
                 yield (1, "status", {"status": snap.status, "pending_gate": snap.pending_gate, "error": snap.error})
             return
-        sent = after
+        sent = after if after <= len(stream.events) else 0  # a number from before the run was resumed
         while True:
             changed = stream.changed
             while sent < len(stream.events):
@@ -602,6 +780,7 @@ class WorkflowManager:
             await changed.wait()
 
     async def close_all(self) -> None:
+        self.closing = True
         tasks = [task for task in self.tasks.values() if not task.done()]
         for task in tasks:
             task.cancel()

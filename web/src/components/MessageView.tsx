@@ -209,6 +209,11 @@ function pieces(blocks: Block[], live: boolean, fileCtx: { project?: string | nu
   return out
 }
 
+/** The blocks of a reply outside a conversation. */
+export function BlockList({ blocks, live, ...fileCtx }: { blocks: Block[]; live: boolean; project?: string | null; projects?: ProjectList | null; onOpenFile?: (target: DocsTarget) => void }) {
+  return <>{pieces(blocks, live, fileCtx).map((part) => <div key={part.key} className="min-w-0">{part.node}</div>)}</>
+}
+
 const KIND_LABEL: Record<AttachmentInfo['kind'], string> = { image: '画像', pdf: 'PDF', text: 'テキスト', file: 'ファイル' }
 
 /** A file in a reply, such as an image the model generated: shown in full width, opens and downloads. */

@@ -306,6 +306,11 @@ class StateGraphRunner:
                     )
                     continue
 
+                # The user may have changed the settings (such as automatic approval) meanwhile
+                latest = self.store.load(workflow_id)
+                if latest is not None:
+                    snap.config = latest.config
+
                 started_at = _now_ms()
                 running_record = StepRecord(
                     step_seq=snap.step_seq,

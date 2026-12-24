@@ -228,6 +228,7 @@ class VerifyResult:
             "timed_out": self.timed_out,
             "duration": self.duration,
             "error_excerpt": self.error_excerpt,
+            "output": self.output[-6000:],
             "state_hash": self.state_hash,
             "error_hash": self.error_hash,
             "skipped_cached": self.skipped_cached,

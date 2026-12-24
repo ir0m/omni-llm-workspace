@@ -43,6 +43,9 @@ flowchart TD
    - 複数エージェント・Worktree・人間承認（Inbox 統合）を SQLite チェックポイント（`0010_workflows.py`）と冪等キー付き有向グラフで繋ぐ。
    - 組み込みプリセット: `verify-fix`（自動検証ループ）、`plan-code-review`（計画承認 → Worktree → 実装＋検証 → 別モデル差分レビュー → 最終承認）、`parallel-fanout`（同時上限付き並列 Worktree 実行＋競合検出）。
    - アプリ統合は `omniws/workflows.py` と `omniws/api/workflows.py` が担当し、グラフ層自体の Web 非依存を維持する。
+   - 実行中の操作は `policy.py` で判定し、確認が必要なものは `WorkflowManager` が利用者の回答を待つ（Inbox と連動）。計画・レビューのノードは読み取り以外を拒否する。
+   - 権限と自動承認は実行の `config`（`approval_mode`, `auto_approve`）に持ち、ノードごとに読み直すため実行中も変えられる。ゲートの自動承認の条件は `presets.py` が決める。
+   - 各ターンの全記録は `omniws/workflow_output.py` が `OMNI_DATA_DIR/workflow-output/<id>.jsonl` に追記する。チェックポイントには要約だけを入れる。
 
 ## 3. 機械的に強制される不変条件
 
