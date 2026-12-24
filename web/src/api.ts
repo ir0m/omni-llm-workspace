@@ -62,6 +62,8 @@ export type AppConfig = {
   approval_max: ApprovalMode
   allow_shell: boolean
   shell_deny: string[]
+  outside_read?: 'mode' | 'ask' | 'deny'
+  outside_write?: 'mode' | 'ask' | 'deny'
   allow_opencode_free: boolean
   allow_claude_subscription: boolean
   allow_mcp?: boolean
@@ -312,7 +314,8 @@ export type VerifyContract = { command: string; timeout: number; rubric_path?: s
 export type VerifyContractResponse = { enabled: boolean; contract: VerifyContract | null; suggested: VerifyContract | null }
 
 export type GateId = 'plan_gate' | 'finish_gate'
-export type WorkflowPermissions = { approval_mode: ApprovalMode; auto_approve: GateId[] }
+export type AllowRule = { kind: string; prefix?: string; outside?: boolean; tool?: string }
+export type WorkflowPermissions = { approval_mode: ApprovalMode; auto_approve: GateId[]; allow_rules: AllowRule[] }
 export type WorkflowTurn = {
   type: 'turn'; id: string; node_id: string; step_seq: number | null; attempt: number | null; task: number | null
   project: string; provider: string; model: string; status: 'running' | 'complete' | 'error' | 'cancelled'
@@ -356,7 +359,7 @@ export type WorkflowCreateInput = {
   coder: Target; planner?: Target | null; evaluator?: Target | null
   verify_command?: string | null; verify_timeout?: number; max_attempts?: number
   max_review_rounds?: number; max_parallel?: number; use_worktree?: boolean
-  approval_mode?: ApprovalMode | null; auto_approve?: GateId[]; conversation_id?: string | null
+  approval_mode?: ApprovalMode | null; auto_approve?: GateId[]; allow_rules?: AllowRule[]; conversation_id?: string | null
 }
 
 export type SharedLogEntry = {
@@ -485,7 +488,7 @@ export const api = {
   worktreeResult: (project: string) => request<WorktreeResult>('GET', `/api/projects/${projectPath(project)}/worktree-result`),
   worktreeDiff: (project: string, path: string) => request<FileDiff>('GET', `/api/projects/${projectPath(project)}/worktree-diff?${new URLSearchParams({ path })}`),
   mergeWorktree: (project: string) => request<{ ok: boolean }>('POST', `/api/projects/${projectPath(project)}/worktree-merge`),
-  removeWorktree: (project: string) => request<{ ok: boolean }>('DELETE', `/api/projects/${projectPath(project)}/worktree`),
+  removeWorktree: (project: string, discard = false) => request<{ ok: boolean }>('DELETE', `/api/projects/${projectPath(project)}/worktree${discard ? '?discard=true' : ''}`),
   terminal: (project: string) => request<{ enabled: boolean }>('GET', `/api/projects/${projectPath(project)}/terminal`),
   spaces: () => request<{ revision: number; spaces: Space[] }>('GET', '/api/spaces'),
   /** `revision` is the one the change is based on; 409 when another device saved a newer one */
@@ -651,6 +654,7 @@ export const api = {
     request<{ ok: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/permissions/${requestId}`, { outcome, message: message ?? null }),
   resumeWorkflow: (id: string) => request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/resume`),
   cancelWorkflow: (id: string) => request<{ cancelled: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/cancel`),
+  deleteWorkflow: (id: string) => request<{ ok: boolean }>('DELETE', `/api/workflows/${encodeURIComponent(id)}`),
   workflowEventsUrl: (id: string) => `/api/workflows/${encodeURIComponent(id)}/events`,
 }
 

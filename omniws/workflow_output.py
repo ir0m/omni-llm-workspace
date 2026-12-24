@@ -59,6 +59,14 @@ def append(data_dir: Path, workflow_id: str, entry: dict[str, Any]) -> None:
         log.exception("recording the output of workflow %s failed", workflow_id)
 
 
+def delete(data_dir: Path, workflow_id: str) -> None:
+    try:
+        with _lock:
+            _path(data_dir, workflow_id).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        log.exception("deleting the output of workflow %s failed", workflow_id)
+
+
 def read(data_dir: Path, workflow_id: str) -> list[dict[str, Any]]:
     try:
         raw = _path(data_dir, workflow_id).read_text(encoding="utf-8", errors="replace")

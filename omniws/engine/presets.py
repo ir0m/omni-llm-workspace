@@ -139,6 +139,10 @@ class WorkflowRuntime(Protocol):
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]: ...
 
 
+EMPTY_PLAN = ("前回は返答の本文が空でした。ファイルを読めない場合も、分かる範囲の計画と、確認が必要な前提を、"
+              "この返答の本文に Markdown で書いてください。")
+
+
 def verdict_text(evaluation: dict[str, Any]) -> str:
     if evaluation.get("unclear") or evaluation.get("verdict") not in ("pass", "revise"):
         return "合否を読み取れませんでした"
@@ -342,38 +346,60 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
             "- 変更対象ファイル",
             "- 実装手順",
             "- 確認・テスト方法",
+            "計画は、この返答の本文にすべて書いてください。ファイルや計画用のツールには書かないでください。",
             "",
             f"# 目標\n{goal}",
         ]
         if feedback:
             prompt_lines.extend(["", f"# 人間からの修正指示\n{feedback}"])
-        turn = await runtime.run_turn(
-            project=project,
-            target=target,
-            prompt="\n".join(prompt_lines),
-            mode="chat",
-            fresh_session=True,
-            budget=RunBudget.from_dict(ctx.config.get("run_budget")),
-            metadata={"workflow_id": ctx.workflow_id, "node_id": "planner", "step_seq": ctx.step_seq},
-        )
+        usage: dict[str, Any] = {}
+        plan_text = ""
+        for attempt in (1, 2):  # an empty reply gets one more try, with the reason
+            turn = await runtime.run_turn(
+                project=project,
+                target=target,
+                prompt="\n".join([*prompt_lines, *(["", EMPTY_PLAN] if attempt > 1 else [])]),
+                mode="chat",
+                fresh_session=True,
+                budget=RunBudget.from_dict(ctx.config.get("run_budget")),
+                metadata={"workflow_id": ctx.workflow_id, "node_id": "planner", "step_seq": ctx.step_seq, "attempt": attempt},
+            )
+            for key, value in turn.usage.items():
+                if isinstance(value, (int, float)):
+                    usage[key] = usage.get(key, 0) + value
+            plan_text = turn.text.strip() or turn.proposal.strip()
+            if turn.status != "complete" or plan_text:
+                break
         if turn.status != "complete":
             return NodeResult(
                 status="fail",
                 summary="計画の作成に失敗しました",
-                usage=turn.usage,
+                usage=usage,
                 error=turn.error or {"code": "planner_failed", "message": "計画の作成に失敗しました"},
             )
-        plan_text = turn.text.strip()
         return NodeResult(
             status="ok",
             state_patch={"plan": plan_text, "plan_feedback": ""},
-            summary=(plan_text.splitlines()[0] if plan_text else "計画を作成しました")[:160],
-            usage=turn.usage,
+            summary=(plan_text.splitlines()[0] if plan_text else "計画が空でした（2回試しました）")[:160],
+            usage=usage,
         )
 
     async def plan_gate(ctx: NodeContext) -> NodeResult:
         if ctx.resume_input is None and _automatic(ctx) and str(ctx.state.get("plan") or "").strip():
             return NodeResult(status="ok", state_patch={"plan_decision": "approve", "plan_feedback": ""}, summary="自動で承認しました")
+        if ctx.resume_input is None and not str(ctx.state.get("plan") or "").strip():
+            # Nothing to approve: an implementation without a plan is not what was asked for
+            return NodeResult(
+                status="wait_human",
+                summary="計画が空のため待機",
+                gate=GateSpec(
+                    node_id="plan_gate",
+                    title="計画が空でした",
+                    prompt="AI が2回とも計画を本文に書きませんでした。指示を足してやり直すか、別のモデルで始めてください。",
+                    preview="",
+                    options=("revise", "reject"),
+                ),
+            )
         if ctx.resume_input is None:
             return NodeResult(
                 status="wait_human",

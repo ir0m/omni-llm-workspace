@@ -288,25 +288,28 @@ async def merge(name: str, request: Request):
 
 
 @router.delete("/{name:path}/worktree")
-async def remove(name: str, request: Request):
+async def remove(name: str, request: Request, discard: bool = False):
+    """`discard`: the user chose to lose the uncommitted and ignored files as well. Commits stay on the branch."""
     state = request.app.state
     async with state.worktree_lock, state.external_sessions.lock:
         def cleanup():
             check_write(state, "git worktree remove")
             record = read_record(state, name)
             check_idle(state, name, record["source"])
+            if state.workflows.busy_in(name, record["source"]):
+                raise HTTPException(409, "実行中のグラフを停止するか、終わってから削除してください")
             source, child = managed(state, name, record)
             notes = record.get("notes") or {}
             untouched = untouched_notes(child, notes)
             status = child.git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored")
-            if any(entry and entry[3:].decode("utf-8", "replace") not in untouched for entry in status.split(b"\0")):
+            if not discard and any(entry and entry[3:].decode("utf-8", "replace") not in untouched for entry in status.split(b"\0")):
                 edited = [note for note in notes if note not in untouched and os.path.lexists(child.root / note)]
                 if edited:
                     raise HTTPException(409, f"作業フォルダの {'・'.join(edited)} が変更されています。必要な内容を元のフォルダへ移してから削除してください")
-                raise HTTPException(409, "未コミットまたは無視されたファイルがあります。端末で整理してから削除してください")
+                raise HTTPException(409, "未コミットまたは無視されたファイルがあります。コミットするか、変更を捨てて削除してください")
             for note in untouched:
                 (child.root / note).unlink(missing_ok=True)  # copies of the source's notes
-            source.git("worktree", "remove", "--", str(child.root))
+            source.git("worktree", "remove", *(["--force"] if discard else []), "--", str(child.root))
             with state.sessions.begin() as session:
                 session.delete(session.get(AppSetting, PREFIX + name))
             return {"ok": True}

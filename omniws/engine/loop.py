@@ -22,6 +22,7 @@ class TurnOutcome:
     error: dict[str, Any] | None = None
     run_id: str | None = None
     changed_files: list[str] = field(default_factory=list)
+    proposal: str = ""  # a plan the agent put somewhere other than its reply
 
 
 @dataclass(frozen=True)

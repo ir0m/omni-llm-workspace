@@ -53,7 +53,7 @@ class Worker:
 @pytest.fixture
 def make(tmp_path):
     """An app with a project; the same data when made again (a restarted server)."""
-    def build(review: str = PASS, **values):
+    def build(review: str = PASS, agents=None, **values):
         settings = make_settings(tmp_path, omni_allow_terminal=True, **values)
         root = settings.omni_projects_dir / "app"
         if not root.exists():
@@ -62,7 +62,7 @@ def make(tmp_path):
             for args in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "init"]):
                 subprocess.run(["git", "-C", str(root), *args], check=True)
         registry = Registry(settings, {"review": FakeProvider("review", chunks=[review])})
-        return create_app(settings, web_dist=Path("/nonexistent"), registry=registry, agents={"worker": Worker()})
+        return create_app(settings, web_dist=Path("/nonexistent"), registry=registry, agents={"worker": Worker(), **(agents or {})})
     return build
 
 
@@ -247,3 +247,112 @@ def test_parallel_work_asks_at_the_same_time_and_says_which(make):
         data = status(client, run, "waiting_approval")
         done = until(lambda: turns(client, run), lambda found: len(found) == 2 and all(turn["status"] == "complete" for turn in found))
         assert {turn["task"] for turn in done} == {1, 2} and data["status"] == "waiting_approval"
+
+
+class Planner(Worker):
+    """An agent that plans without writing its reply: `how` says where the plan goes instead."""
+
+    id = label = "planner"
+
+    def __init__(self, how: str) -> None:
+        self.how = how
+        self.prompts: list[str] = []
+
+    async def run(self, turn):
+        self.prompts.append(turn.prompt)
+        yield {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "考え中"}}
+        if self.how == "file":
+            await turn.ask_permission(PermissionRequest("p", "edit", "write", paths=["/elsewhere/plan.md"], outside_project=True,
+                                                        diff="--- /dev/null\n+++ b/plan.md\n@@ -0,0 +1,2 @@\n+# 計画\n+- a.txt を直す"))
+        elif self.how == "change":  # a change to an existing file is no plan
+            await turn.ask_permission(PermissionRequest("p", "edit", "write", paths=["README.md"], diff="@@ -1 +1 @@\n-a\n+b"))
+        elif self.how == "tool":
+            yield {"sessionUpdate": "plan", "entries": [{"content": "a.txt を直す", "status": "pending"}, {"content": "確かめる"}]}
+        elif self.how == "second" and len(self.prompts) == 2:
+            yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "2回目の計画"}}
+
+
+@pytest.mark.parametrize(("how", "plan", "tries"), [
+    ("file", "# 計画\n- a.txt を直す", 1), ("tool", "- a.txt を直す\n- 確かめる", 1), ("second", "2回目の計画", 2),
+])
+def test_a_plan_given_outside_the_reply_is_found(make, how, plan, tries):
+    planner = Planner(how)
+    with TestClient(make(agents={"planner": planner})) as client:
+        login(client)
+        run = start(client, "plan-code-review", planner={"provider": "planner", "model": "m1"})
+        gate = status(client, run, "waiting_approval", "failed")["pending_gate"]
+        assert gate["preview"] == plan and "approve" in gate["options"]
+        assert len(planner.prompts) == len(turns(client, run)) == tries
+        assert not list(client.app.state.settings.omni_projects_dir.rglob("plan.md"))
+
+
+@pytest.mark.parametrize("how", ["nothing", "change"])
+def test_an_empty_plan_is_never_carried_out(make, how):
+    planner = Planner(how)
+    with TestClient(make(agents={"planner": planner})) as client:
+        login(client)
+        run = start(client, "plan-code-review", planner={"provider": "planner", "model": "m1"}, approval_mode="auto", auto_approve=["plan_gate"])
+        waiting = status(client, run, "waiting_approval", "failed")
+        assert waiting["pending_gate"]["title"] == "計画が空でした" and waiting["pending_gate"]["options"] == ["revise", "reject"]
+        assert client.post(f"/api/workflows/{run}/gate", json={"decision": "approve"}).status_code == 409
+        planner.how = "file"  # another try with more to go on
+        client.post(f"/api/workflows/{run}/gate", json={"decision": "revise", "comment": "短くてよい"})
+        until(lambda: turns(client, run), lambda found: any(turn["node_id"] == "coder" for turn in found))
+        assert "短くてよい" in planner.prompts[-1]
+
+
+def test_allowed_commands_can_be_added_and_taken_back(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="auto_edit", allow_rules=[{"kind": "execute", "prefix": " npm  test "}])
+        done = status(client, run, "complete", "failed")
+        assert done["status"] == "complete" and done["config"]["allow_rules"] == [{"kind": "execute", "prefix": "npm test"}]
+
+        run = start(client, approval_mode="auto_edit", allow_rules=[{"kind": "execute", "prefix": "ls"}])
+        first = asked(client)
+        url = f"/api/workflows/{run}/permissions"
+        assert client.put(url, json={"allow_rules": []}).json()["config"]["allow_rules"] == []
+        assert asked(client)["request_id"] == first["request_id"]  # taking one back answers nothing
+        for bad in ({"kind": "execute", "prefix": "a; b"}, {"kind": "execute", "prefix": ""}, {"kind": "edit", "outside": True}):
+            assert client.put(url, json={"allow_rules": [bad]}).status_code == 400
+        client.put(url, json={"allow_rules": [{"kind": "execute", "prefix": "npm test"}]})
+        status(client, run, "complete")
+
+
+def test_a_run_is_deleted_with_its_record_but_not_its_files(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="ask")
+        asked(client)
+        assert client.delete(f"/api/workflows/{run}").status_code == 409  # still at work
+        client.put(f"/api/workflows/{run}/permissions", json={"approval_mode": "auto"})
+        status(client, run, "complete")
+        settings = client.app.state.settings
+        record = settings.omni_data_dir / "workflow-output" / f"{run}.jsonl"
+        until(lambda: client.app.state.workflows.active(run), lambda active: not active)
+        assert record.exists()
+        assert client.delete(f"/api/workflows/{run}").status_code == 200
+        assert not record.exists() and (settings.omni_projects_dir / "app" / "new.txt").exists()
+        assert client.get(f"/api/workflows/{run}").status_code == client.delete(f"/api/workflows/{run}").status_code == 404
+        waiting = start(client, "plan-code-review")
+        status(client, waiting, "waiting_approval")
+        until(lambda: client.app.state.workflows.active(waiting), lambda active: not active)
+        assert client.delete(f"/api/workflows/{waiting}").status_code == 200
+        assert client.get("/api/inbox").json()["approvals"] == []
+
+
+def test_a_copy_with_changes_is_only_removed_on_purpose(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="ask", use_worktree=True)
+        copy = asked(client)["place"]
+        url = f"/api/projects/{copy}/worktree"
+        assert client.delete(url, params={"discard": True}).status_code == 409  # a graph works there
+        client.put(f"/api/workflows/{run}/permissions", json={"approval_mode": "auto"})
+        status(client, run, "complete")
+        until(lambda: client.app.state.workflows.active(run), lambda active: not active)
+        folder = client.app.state.settings.omni_projects_dir / copy
+        assert client.delete(url).status_code == 409 and (folder / "new.txt").exists()
+        removed = client.delete(url, params={"discard": True})
+        assert removed.status_code == 200, removed.text
+        assert not folder.exists()

@@ -1,12 +1,58 @@
 /** What the models of a graph step did: every turn with its edits, commands and decisions, and the checks after it. */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, LoaderCircle, ShieldCheck, X } from 'lucide-react'
-import { api, errorText, type ChangeStage, type FileDiff, type ProjectChanges, type WorkflowCheck, type WorkflowEntry, type WorkflowTurn } from '../api'
+import { api, errorText, type ChangeStage, type FileDiff, type InboxApproval, type ProjectChanges, type WorkflowCheck, type WorkflowEntry, type WorkflowTurn } from '../api'
 import type { Shell } from '../shell'
 import DiffView from './DiffView'
 import { BlockList, UsageLine } from './MessageView'
 
 const seconds = (from: number, to: number) => { const all = Math.max(0, Math.round((to - from) / 1000)); return all < 60 ? `${all}秒` : `${Math.floor(all / 60)}分${all % 60}秒` }
+
+/** In words, what the last thing a model sent says it is doing. */
+function doing(turn: WorkflowTurn): { text: string; code?: string } {
+  const block = turn.blocks.findLast((item) => item.type !== 'plan')
+  if (!block) return { text: 'モデルの応答を待っています' }
+  if (block.type === 'thinking') return { text: '考えています' }
+  if (block.type === 'text') return { text: '返答を書いています' }
+  if (block.type !== 'tool_call') return { text: '作業しています' }
+  if (block.status === 'completed' || block.status === 'failed') return { text: '次の操作を考えています' }
+  const what = block.command ?? block.path ?? block.title
+  const verb = { execute: 'コマンドを実行しています', edit: '編集しています', read: '読んでいます', search: '検索しています', fetch: 'Web を読んでいます' }[block.kind as string] ?? '操作しています'
+  return { text: verb, code: what || undefined }
+}
+
+function NowTurn({ turn, name, model, asking }: { turn: WorkflowTurn; name: string; model: string; asking: boolean }) {
+  const [now, setNow] = useState(Date.now)
+  const moved = useRef(Date.now())
+  useEffect(() => { moved.current = Date.now() }, [turn])
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer) }, [])
+  const state = asking ? { text: 'あなたの判断を待っています', code: undefined } : doing(turn)
+  const quiet = now - moved.current
+  return <li className="px-3 py-2">
+    <p className="flex items-center gap-2"><LoaderCircle className={`size-4 shrink-0 ${asking ? 'text-warn' : 'animate-spin text-accent'}`} aria-hidden />
+      <span className="min-w-0 flex-1 truncate"><span className="font-medium">{name}</span><span className="ml-2 text-xs text-muted">{model}</span></span>
+      <span className="shrink-0 text-xs tabular-nums text-muted">{seconds(turn.started_at, Math.max(now, turn.started_at))}</span></p>
+    <p className="mt-0.5 pl-6 text-xs text-muted">{state.text}{state.code && <code className="ml-1.5 break-all text-fg">{state.code.split('\n')[0].slice(0, 160)}</code>}
+      {!asking && quiet > 20_000 && <span className="ml-1.5 text-warn">（{seconds(0, quiet)}動きなし）</span>}</p>
+  </li>
+}
+
+/** What is at work at this moment. `otherwise` names the step when no model is: a check, making a copy. */
+export function Now({ entries, labelOf, tasks, asks, otherwise, shell }: {
+  entries: WorkflowEntry[]; labelOf: (node: string) => string; tasks: string[]; asks: InboxApproval[]; otherwise: { text: string; code?: string | null }; shell: Shell
+}) {
+  const turns = entries.filter((item): item is WorkflowTurn => item.type === 'turn' && item.status === 'running')
+  return <section aria-label="いまの動き" className="mt-3 rounded-xl border border-accent/40 bg-accent/5 text-sm">
+    <ul className="divide-y divide-border">{turns.map((turn) => <NowTurn key={turn.id} turn={turn} model={modelName(shell, turn.provider, turn.model)}
+      name={turn.task ? `${turn.task}. ${tasks[turn.task - 1]?.split('\n')[0] ?? ''}` : labelOf(turn.node_id ?? '')} asking={asks.some((item) => item.node_id === turn.node_id && (item.task ?? null) === (turn.task ?? null))} />)}
+      {!turns.length && <li className="flex items-center gap-2 px-3 py-2"><LoaderCircle className="size-4 shrink-0 animate-spin text-accent" aria-hidden /><span className="min-w-0">{otherwise.text}{otherwise.code && <code className="ml-1.5 break-all text-xs">{otherwise.code}</code>}</span></li>}</ul>
+  </section>
+}
+
+export function modelName(shell: Shell, provider: string, model: string): string {
+  const executor = shell.executors.find((item) => item.id === provider)
+  return `${executor?.label ?? provider} / ${executor?.models.find((item) => item.id === model)?.name ?? model}`
+}
 
 function Decisions({ turn }: { turn: WorkflowTurn }) {
   if (!turn.decisions.length) return null
@@ -35,8 +81,7 @@ function CheckResult({ check }: { check: WorkflowCheck }) {
 function Turn({ turn, checks, open, name, shell, tabId }: { turn: WorkflowTurn; checks: WorkflowCheck[]; open: boolean; name: string; shell: Shell; tabId: string }) {
   const [shown, setShown] = useState<boolean | null>(null)
   const live = turn.status === 'running'
-  const executor = shell.executors.find((item) => item.id === turn.provider)
-  const model = executor?.models.find((item) => item.id === turn.model)?.name ?? turn.model
+  const model = modelName(shell, turn.provider, turn.model)
   const expanded = shown ?? open
   return <li className="rounded-xl border border-border">
     <button onClick={() => setShown(!expanded)} aria-expanded={expanded} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm">

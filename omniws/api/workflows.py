@@ -35,6 +35,31 @@ class ModelTargetBody(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
 
 
+class AllowRule(BaseModel):
+    """What runs without asking: commands by how they start, or an "always allow" given during the run."""
+    kind: str = Field(min_length=1, max_length=40)
+    prefix: str | None = Field(default=None, max_length=200)
+    outside: bool | None = None
+    tool: str | None = Field(default=None, max_length=200)
+
+
+def allowed(rules: list[AllowRule], known: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Commands can be added; anything else only comes from an answer to a request, so here it can only stay or go."""
+    result: list[dict[str, Any]] = []
+    for rule in rules:
+        value = rule.model_dump(exclude_none=True)
+        if rule.kind == "execute":
+            prefix = " ".join((rule.prefix or "").split())
+            if not prefix or "\n" in (rule.prefix or "").strip() or not policy.is_simple(prefix):
+                raise HTTPException(status_code=400, detail="許可するコマンドには ; & | > < ` $( や改行を含められません")
+            value = {"kind": "execute", "prefix": prefix}
+        elif value not in known:
+            raise HTTPException(status_code=400, detail="コマンド以外の許可は、実行中の確認からだけ追加できます")
+        if value not in result:
+            result.append(value)
+    return result
+
+
 class CreateWorkflowBody(BaseModel):
     kind: Literal["verify-fix", "plan-code-review", "parallel-fanout"]
     project: str = Field(min_length=1, max_length=200)
@@ -53,12 +78,14 @@ class CreateWorkflowBody(BaseModel):
     approval_mode: Literal["ask", "auto_edit", "auto"] | None = None
     # The gates that pass by themselves when their conditions are met
     auto_approve: list[Gate] = Field(default_factory=list, max_length=2)
+    allow_rules: list[AllowRule] = Field(default_factory=list, max_length=50)
     conversation_id: str | None = Field(default=None, max_length=36)
 
 
 class PermissionsBody(BaseModel):
     approval_mode: Literal["ask", "auto_edit", "auto"] | None = None
     auto_approve: list[Gate] | None = Field(default=None, max_length=2)
+    allow_rules: list[AllowRule] | None = Field(default=None, max_length=50)
 
 
 class AnswerBody(BaseModel):
@@ -127,6 +154,7 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         "use_worktree": body.use_worktree,
         "approval_mode": policy.clamp(body.approval_mode, state.settings),
         "auto_approve": body.auto_approve,
+        "allow_rules": allowed(body.allow_rules, []),
     }
     snap = state.workflows.create_and_start(
         kind=body.kind,
@@ -195,8 +223,9 @@ async def set_permissions(workflow_id: str, body: PermissionsBody, request: Requ
         raise HTTPException(status_code=404, detail="workflow_not_found")
     if snap.status in ("complete", "failed", "cancelled"):
         raise HTTPException(status_code=409, detail="終わったグラフの権限は変更できません")
+    rules = None if body.allow_rules is None else allowed(body.allow_rules, snap.config.get("allow_rules") or [])
     try:
-        changed = workflows.set_permissions(workflow_id, approval_mode=body.approval_mode, auto_approve=body.auto_approve)
+        changed = workflows.set_permissions(workflow_id, approval_mode=body.approval_mode, auto_approve=body.auto_approve, allow_rules=rules)
     except (RuntimeError, ValueError):  # its gate was answered at the same moment
         raise HTTPException(status_code=409, detail="状態が変わりました。もう一度お試しください")
     return changed.to_dict(include_steps=True)
@@ -217,6 +246,8 @@ async def answer_gate(workflow_id: str, body: GateDecisionBody, request: Request
         raise HTTPException(status_code=404, detail="workflow_not_found")
     if snap.status != "waiting_approval":
         raise HTTPException(status_code=409, detail="このワークフローは承認待ちではありません")
+    if body.decision not in ((snap.pending_gate or {}).get("options") or [body.decision]):
+        raise HTTPException(status_code=409, detail="この確認では選べない回答です")
     try:
         resumed = request.app.state.workflows.resume(
             workflow_id,
@@ -251,3 +282,15 @@ async def cancel_workflow(workflow_id: str, request: Request):
     if snap is None:
         raise HTTPException(status_code=404, detail="workflow_not_found")
     return {"cancelled": request.app.state.workflows.cancel(workflow_id)}
+
+
+@router.delete("/{workflow_id}")
+async def delete_workflow(workflow_id: str, request: Request):
+    """The run and its record; the files it changed and its copies stay."""
+    try:
+        await run_in_threadpool(request.app.state.workflows.delete, workflow_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="workflow_not_found")
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail="実行中のグラフは、停止してから削除してください")
+    return {"ok": True}

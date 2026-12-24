@@ -10,7 +10,7 @@ import DiffView from './DiffView'
 import { startTarget, usable } from './ExecutorPicker'
 import ApprovalCard from './ApprovalCard'
 import GraphPermissions, { permissionSummary } from './GraphPermissions'
-import { FolderChanges, NodeOutput } from './GraphOutput'
+import { FolderChanges, modelName, NodeOutput, Now } from './GraphOutput'
 import { OUTPUT_EVENTS, useWorkflowOutput } from '../workflowOutput'
 import GraphCanvas, { NODE_STATE, type NodeState } from './GraphCanvas'
 import { Markdown } from './MessageView'
@@ -37,10 +37,11 @@ function startPermissions(config: AppConfig | null): WorkflowPermissions {
   const levels = ['ask', 'auto_edit', 'auto'] as const
   const level = Math.max(0, levels.indexOf(saved.approval_mode ?? config?.approval_default ?? 'auto_edit'))
   return { approval_mode: levels[Math.min(level, levels.indexOf(config?.approval_max ?? 'auto'))],
-    auto_approve: Array.isArray(saved.auto_approve) ? saved.auto_approve.filter((id): id is GateId => id === 'plan_gate' || id === 'finish_gate') : [] }
+    auto_approve: Array.isArray(saved.auto_approve) ? saved.auto_approve.filter((id): id is GateId => id === 'plan_gate' || id === 'finish_gate') : [], allow_rules: [] }
 }
 const permissionsOf = (run: WorkflowRun, config: AppConfig | null): WorkflowPermissions => ({
   approval_mode: (run.config.approval_mode as WorkflowPermissions['approval_mode'] | null) ?? config?.approval_default ?? 'auto_edit', auto_approve: (run.config.auto_approve as GateId[] | undefined) ?? [],
+  allow_rules: (run.config.allow_rules as WorkflowPermissions['allow_rules'] | undefined) ?? [],
 })
 const message = (error: unknown, fallback: string) => error instanceof TypeError ? `${fallback}（通信できません）` : error instanceof Error ? error.message : fallback
 const working = (run: WorkflowRun) => run.status === 'running' || run.status === 'pending'
@@ -83,8 +84,24 @@ export default function GraphView({ project, runId, width, visible, shell, tabId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [missing, runId])
 
+  async function remove(targets: WorkflowRun[]) {
+    const what = targets.length === 1 ? `「${targets[0].title}」` : `終わった ${targets.length} 件`
+    if (!window.confirm(`${what}の履歴と作業の記録を削除します。元に戻せません。変更されたファイルと作業コピーは残ります。`)) return
+    setError(null)
+    for (const target of targets) {
+      try { await api.deleteWorkflow(target.id) } catch (caught) {
+        if (!(caught instanceof ApiError && caught.status === 404)) { setError(message(caught, '削除できませんでした')); break }
+      }
+      setRuns((all) => all?.filter((item) => item.id !== target.id) ?? null)
+      if (target.id === runId) onRun(null, true)
+    }
+    shell.refreshInbox()
+  }
+  const over = (runs ?? []).filter((run) => run.status === 'complete' || run.status === 'failed' || run.status === 'cancelled')
+
   const beside = width >= 860
-  const list = <RunList runs={runs ?? []} approvals={shell.approvals} selected={runId} onSelect={onRun} />
+  const list = <><RunList runs={runs ?? []} presets={presets} approvals={shell.approvals} selected={runId} onSelect={onRun} />
+    {over.length > 1 && <button onClick={() => void remove(over)} className="mt-2 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs text-muted hover:text-danger"><Trash2 className="size-3.5" aria-hidden />終わった {over.length} 件を削除</button>}</>
   const room = width - (beside ? LIST : 0) - 32
   return <div className="flex min-h-0 flex-1">
     {beside && <aside aria-label="これまでの実行" style={{ width: LIST }} className="shrink-0 overflow-y-auto border-r border-border p-2">
@@ -97,7 +114,7 @@ export default function GraphView({ project, runId, width, visible, shell, tabId
         {error && <p role="alert" className="mb-3 rounded-lg border border-danger/40 bg-danger/10 p-2.5 text-sm text-danger">{error}</p>}
         {runId ? <>
           {!beside && <button onClick={() => onRun(null)} className="mb-3 flex items-center gap-1 text-sm text-muted hover:text-fg"><ArrowLeft className="size-4" aria-hidden />一覧・新しく始める</button>}
-          {listed ? <Run key={listed.id} run={listed} preset={presets.find((item) => item.kind === listed.kind)} width={Math.min(room, 864)} visible={visible} shell={shell} tabId={tabId} onChange={put} />
+          {listed ? <Run key={listed.id} run={listed} preset={presets.find((item) => item.kind === listed.kind)} width={Math.min(room, 864)} visible={visible} shell={shell} tabId={tabId} onChange={put} onDelete={() => void remove([listed])} />
             : <p className="text-sm text-muted">読み込み中…</p>}
         </> : <>
           <NewRun project={project} presets={presets} width={Math.min(room, 864)} shell={shell} onStarted={(run) => { put(run); onRun(run.id) }} />
@@ -109,14 +126,15 @@ export default function GraphView({ project, runId, width, visible, shell, tabId
   </div>
 }
 
-function RunList({ runs, approvals, selected, onSelect }: { runs: WorkflowRun[]; approvals: InboxApproval[]; selected: string | null; onSelect: (id: string) => void }) {
+function RunList({ runs, presets, approvals, selected, onSelect }: { runs: WorkflowRun[]; presets: WorkflowPreset[]; approvals: InboxApproval[]; selected: string | null; onSelect: (id: string) => void }) {
   const state = (run: WorkflowRun) => STATUS[working(run) && approvals.some((item) => item.workflow_id === run.id) ? 'waiting_approval' : run.status]
+  const step = (run: WorkflowRun) => working(run) ? presets.find((item) => item.kind === run.kind)?.graph.nodes.find((node) => node.id === run.current_node)?.label : null
   return <ul className="space-y-0.5">{runs.map((run) => <li key={run.id}>
     <button onClick={() => onSelect(run.id)} aria-current={run.id === selected ? 'page' : undefined} title={run.title}
       className={`w-full rounded-lg px-2.5 py-2 text-left ${run.id === selected ? 'bg-raised' : 'hover:bg-raised/60'}`}>
       <span className="block truncate text-sm">{run.title}</span>
-      <span className="flex justify-between text-xs"><span className={state(run).tone}>{state(run).text}</span>
-        <time className="text-muted">{new Date(run.created_at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></span>
+      <span className="flex justify-between text-xs"><span className={`truncate ${state(run).tone}`}>{state(run).text}{step(run) && ` · ${step(run)}`}</span>
+        <time className="shrink-0 pl-2 text-muted">{new Date(run.created_at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></span>
     </button></li>)}
   </ul>
 }
@@ -144,6 +162,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const [tasks, setTasks] = useState(['', ''])
   const [coder, setCoder] = useState('')
   const [reviewer, setReviewer] = useState('')
+  const [planner, setPlanner] = useState('')
   const [command, setCommand] = useState('')
   const [contract, setContract] = useState<VerifyContractResponse | null>(null)
   const [attempts, setAttempts] = useState(3)
@@ -181,8 +200,8 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     : preset?.supports_evaluator && !reviewerChoice ? 'レビューに使えるモデルがありません。' : null
   const ready = !!preset && !blocked && (parallel ? work.length > 0 : !!goal.trim())
 
-  // Planning only reads and writes text: an executor for Code alone can't do it, then the reviewer's model does
-  const plans = !!coderChoice && usable(coderChoice.executor, 'chat')
+  // Planning only writes text: an executor for Code alone can't do it, then the reviewer's model does
+  const plannerChoice = reviewers.find((item) => item.key === planner) ?? reviewers.find((item) => item.key === coderChoice?.key) ?? reviewerChoice
 
   async function start() {
     if (!ready || !coderChoice || busy) return
@@ -193,10 +212,10 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       if (verify && verify !== contract?.contract?.command) await api.saveVerifyContract(project, { command: verify })
       onStarted(await api.createWorkflow({
         kind, project, goal: goal.trim(), tasks: parallel ? work : [], coder: coderChoice.target,
-        planner: plans ? coderChoice.target : reviewerChoice?.target ?? null,
+        planner: plannerChoice?.target ?? null,
         evaluator: preset!.supports_evaluator ? reviewerChoice!.target : null,
         verify_command: verify || null, max_attempts: attempts, use_worktree: useCopy,
-        approval_mode: permissions.approval_mode, auto_approve: permissions.auto_approve.filter((id) => gates.some((gate) => gate.id === id)),
+        approval_mode: permissions.approval_mode, auto_approve: permissions.auto_approve.filter((id) => gates.some((gate) => gate.id === id)), allow_rules: permissions.allow_rules,
       }))
     } catch (caught) {
       setError(message(caught, '開始できませんでした'))
@@ -231,10 +250,13 @@ function NewRun({ project, presets, width, shell, onStarted }: {
 
     <h3 className={step}>3. 使うモデルとチェック</h3>
     <div className={`grid gap-3 ${width >= 640 ? 'grid-cols-2' : ''}`}>
-      <label className="block text-xs text-muted">{preset?.supports_evaluator && plans ? '計画と実装' : '実装'}
+      {preset?.supports_evaluator && <label className="block text-xs text-muted">計画
+        <select aria-label="計画するモデル" value={plannerChoice?.key ?? ''} onChange={(event) => setPlanner(event.target.value)} className={`${field} mt-1 text-fg`}>
+          {reviewers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
+      <label className="block text-xs text-muted">実装
         <select aria-label="実装するモデル" value={coderChoice?.key ?? ''} onChange={(event) => setCoder(event.target.value)} className={`${field} mt-1 text-fg`}>
           {!coders.length && <option value="">使えるモデルがありません</option>}{coders.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      {preset?.supports_evaluator && <label className="block text-xs text-muted">{plans ? 'レビュー' : '計画とレビュー'}
+      {preset?.supports_evaluator && <label className="block text-xs text-muted">レビュー
         <select aria-label="レビューするモデル" value={reviewerChoice?.key ?? ''} onChange={(event) => setReviewer(event.target.value)} className={`${field} mt-1 text-fg`}>
           {reviewers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
       <label className="block text-xs text-muted">チェックに使うコマンド
@@ -243,9 +265,10 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     {contract && !contract.enabled && <p className="mt-1.5 text-xs text-warn">コマンドの実行が許可されていないため、自動チェックなしで進みます（設定の「対話型端末」と .env の OMNI_ALLOW_TERMINAL=true が必要です）。</p>}
     {contract?.enabled && !command.trim() && <p className="mt-1.5 text-xs text-warn">コマンドが空だと、自動チェックなしで1回だけ実装します。</p>}
     <h3 className={step}>4. 権限と承認</h3>
-    <GraphPermissions value={permissions} gates={gates} fanout={parallel} config={shell.config} width={width} onChange={(value) => {
+    <GraphPermissions value={permissions} gates={gates} fanout={parallel} config={shell.config} width={width} check={contract?.enabled ? command.trim() : null} onChange={(value) => {
       setPicked(value)
-      try { localStorage.setItem(CHOSEN, JSON.stringify(value)) } catch { /* storage disabled */ }
+      // Allowed commands belong to one run: another project must not get them unnoticed
+      try { localStorage.setItem(CHOSEN, JSON.stringify({ ...value, allow_rules: [] })) } catch { /* storage disabled */ }
     }} />
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer text-muted">くわしい設定</summary>
@@ -276,8 +299,8 @@ function stateOf(run: WorkflowRun, id: string): NodeState {
   return step?.status === 'ok' ? 'done' : step?.status === 'fail' ? 'failed' : 'todo'
 }
 
-function Run({ run, preset, width, visible, shell, tabId, onChange }: {
-  run: WorkflowRun; preset?: WorkflowPreset; width: number; visible: boolean; shell: Shell; tabId: string; onChange: (run: WorkflowRun) => void
+function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: {
+  run: WorkflowRun; preset?: WorkflowPreset; width: number; visible: boolean; shell: Shell; tabId: string; onChange: (run: WorkflowRun) => void; onDelete: () => void
 }) {
   const [picked, setPicked] = useState<string | null>(null)
   const [attempt, setAttempt] = useState<{ node: string; text: string } | null>(null)
@@ -351,6 +374,13 @@ function Run({ run, preset, width, visible, shell, tabId, onChange }: {
   const copies = [run.state.work_project, ...results.map((item) => item.project)].filter((name): name is string => typeof name === 'string' && name !== run.project)
   const goal = typeof run.config.goal === 'string' ? run.config.goal : ''
   const tasks = Array.isArray(run.config.tasks) ? run.config.tasks as string[] : []
+  const check = typeof run.config.verify_command === 'string' ? run.config.verify_command : null
+  const target = (key: string) => run.config[key] as { provider: string; model: string } | null | undefined
+  const reviewed = run.kind === 'plan-code-review'
+  const models = ([[reviewed && '計画', target('planner') ?? target('coder')], ['実装', target('coder')], [reviewed && 'レビュー', target('evaluator') ?? target('coder')]] as const)
+    .flatMap(([label, value]) => label && value ? [`${label}: ${modelName(shell, value.provider, value.model)}`] : [])
+  const place = copies.length ? copies.join('、') : run.config.use_worktree ? '作業コピー' : run.project
+  const checking = attempt?.node === run.current_node && attempt.text.includes('チェック中')
 
   return <article>
     <div className="flex flex-wrap items-start gap-2">
@@ -360,13 +390,15 @@ function Run({ run, preset, width, visible, shell, tabId, onChange }: {
         className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm text-accent-fg disabled:opacity-50"><RotateCcw className="size-4" aria-hidden />続きから再開</button>}
       {(working(run) || run.status === 'waiting_approval') && <button disabled={busy} onClick={() => void act(async () => { await api.cancelWorkflow(run.id); return api.workflow(run.id) }, '停止できませんでした')}
         className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted hover:text-danger disabled:opacity-50"><Square className="size-4" aria-hidden />停止</button>}
+      {!working(run) && <button disabled={busy} onClick={onDelete} className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted hover:text-danger disabled:opacity-50"><Trash2 className="size-4" aria-hidden />削除</button>}
     </div>
     <div className="mt-2 rounded-xl border border-border text-sm">
       <div className="flex items-center gap-2 px-3 py-2"><ShieldCheck className="size-4 shrink-0 text-muted" aria-hidden /><span className="min-w-0 flex-1 text-xs">{permissionSummary(permissions, gates)}</span>
         {!ended && <button onClick={() => setPermitting(!permitting)} aria-expanded={permitting} className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs hover:bg-raised">{permitting ? '閉じる' : '権限を変更'}</button>}</div>
-      {permitting && !ended && <div className="border-t border-border p-3"><GraphPermissions value={permissions} gates={gates} fanout={run.kind === 'parallel-fanout'} config={shell.config} width={width - 26} busy={busy}
+      {permitting && !ended && <div className="border-t border-border p-3"><GraphPermissions value={permissions} gates={gates} fanout={run.kind === 'parallel-fanout'} config={shell.config} width={width - 26} busy={busy} check={check}
         onChange={(value) => { setChosen(value); void act(() => api.setWorkflowPermissions(run.id, value), '権限を変更できませんでした').finally(() => setChosen(null)) }} /></div>}
     </div>
+    <p aria-label="使うものと場所" className="mt-2 break-words px-1 text-xs text-muted">{[...models, `チェック: ${check ?? 'なし'}`, `場所: ${place}`].join(' · ')}</p>
     {(tasks.length > 0 || goal !== run.title) && <details className="mt-2 text-sm"><summary className="cursor-pointer text-muted">頼んだこと</summary>
       {tasks.length ? <ol className="mt-1 list-decimal space-y-1 pl-6">{tasks.map((task, index) => <li key={index} className="whitespace-pre-wrap">{task}</li>)}</ol> : <p className="mt-1 whitespace-pre-wrap">{goal}</p>}</details>}
     {broken && working(run) && <p role="status" className="mt-2 text-xs text-warn">接続が切れました。再接続しています…</p>}
@@ -377,6 +409,9 @@ function Run({ run, preset, width, visible, shell, tabId, onChange }: {
       <GraphCanvas graph={preset.graph} width={width - 26} stateOf={(item) => nodeState(item.id)} selected={node?.id} onSelect={setPicked}
         note={(item) => attempt?.node === item.id && stateOf(run, item.id) === 'running' ? attempt.text : null} />
     </div>}
+
+    {working(run) && entries && <Now entries={entries} tasks={tasks} asks={asks} shell={shell} labelOf={(id) => preset?.graph.nodes.find((item) => item.id === id)?.label ?? '作業'}
+      otherwise={checking ? { text: '自動チェックを実行しています', code: check } : { text: `${current?.label ?? '次の段階'}を進めています` }} />}
 
     {asks.map((item) => <div key={item.request_id} className="mt-4"><ApprovalCard ask={{ ...item, requestId: item.request_id, tool_call_id: item.request_id }} agent={askedBy(run, item, preset?.graph.nodes.find((part) => part.id === item.node_id)?.label)} project={item.place ?? item.project} scope="実行"
       onAnswer={async (outcome, reason) => {
@@ -499,6 +534,18 @@ function Copy({ item, opened, busy, act, shell, tabId }: { item: Worktree; opene
     const untracked = result!.changes.untracked.some((change) => change.path === path)
     ;(untracked ? api.diff(item.name, path, 'untracked') : api.worktreeDiff(item.name, path)).then((data) => setDiff({ path, data })).catch((caught) => setError(message(caught, '差分を読み込めませんでした')))
   }
+  /** Uncommitted work is only lost after a second question that says so */
+  async function removeFolder() {
+    const { changes } = await api.worktreeResult(item.name)
+    const lost = new Set([...changes.staged, ...changes.unstaged, ...changes.untracked].map((change) => change.path))
+    if (!lost.size) {
+      try { await api.removeWorktree(item.name); return } catch (caught) {
+        if (!(caught instanceof ApiError && caught.status === 409 && caught.message.includes('変更'))) throw caught
+        if (!window.confirm(`${caught.message}\n\nコミットしていない内容を捨てて、フォルダを削除しますか？ 元に戻せません。`)) return
+      }
+    } else if (!window.confirm(`コミットしていない変更 ${lost.size} 件を捨てて削除しますか？ 元に戻せません。\n\n${[...lost].slice(0, 10).join('\n')}${lost.size > 10 ? '\n…' : ''}`)) return
+    await api.removeWorktree(item.name, true)
+  }
   const button = 'flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-raised disabled:opacity-40'
   return <li className="rounded-xl border border-border p-3">
     <p className="break-words text-sm font-medium">{item.title}</p>
@@ -509,7 +556,7 @@ function Copy({ item, opened, busy, act, shell, tabId }: { item: Worktree; opene
       {item.conversation && <button onClick={() => shell.open({ kind: 'chat', project: item.name, ref: item.conversation_id }, 'tab', tabId)} className={button}><MessageSquare className="size-3.5" aria-hidden />チャット</button>}
       <button onClick={() => shell.open({ kind: 'git', project: item.name, ref: null }, 'tab', tabId)} className={button}><FolderGit2 className="size-3.5" aria-hidden />コミットする</button>
       <button disabled={busy} onClick={() => { if (window.confirm(`コミット済みの変更を「${item.source}」の現在のブランチに取り込みます。続けますか？`)) void act(() => api.mergeWorktree(item.name)) }} className={button}><GitMerge className="size-3.5" aria-hidden />元のフォルダへ取り込む</button>
-      <button disabled={busy} onClick={() => { if (window.confirm('作業コピーのフォルダを削除します。会話とブランチは残ります。続けますか？')) void act(() => api.removeWorktree(item.name)) }} className={`${button} text-danger`}><Trash2 className="size-3.5" aria-hidden />フォルダを削除</button>
+      <button disabled={busy} onClick={() => { if (window.confirm('作業コピーのフォルダを削除します。会話とブランチは残ります。続けますか？')) void act(removeFolder) }} className={`${button} text-danger`}><Trash2 className="size-3.5" aria-hidden />フォルダを削除</button>
     </div>
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     {result && <div className="mt-2 text-sm">

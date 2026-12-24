@@ -217,6 +217,24 @@ class PendingAsk:
     task: int | None = None  # which of the parallel tasks
 
 
+def proposed_text(request: PermissionRequest) -> str:
+    """A plan an agent wants to hand over by a tool: its plan tool, or a new Markdown file (which stays unwritten)."""
+    if request.plan:
+        return request.plan
+    if request.kind != "edit" or not request.diff or not any(path.lower().endswith(".md") for path in request.paths):
+        return ""
+    lines = [line for line in request.diff.splitlines() if not line.startswith(("---", "+++", "@@", "diff ", "index ", "new file"))]
+    # Only a whole new file is a text of its own; a change to an existing one is not
+    return "\n".join(line[1:] for line in lines) if lines and all(line.startswith("+") for line in lines) else ""
+
+
+def proposal_from(proposals: list[str], content: list[dict[str, Any]]) -> str:
+    if proposals:
+        return proposals[-1]
+    entries = next((block.get("entries") or [] for block in content if block.get("type") == "plan"), [])
+    return "\n".join(f"- {entry['content']}" for entry in entries if entry.get("content"))
+
+
 class AppWorkflowRuntime:
     """Connects pure graph presets to existing providers, agents, policy gates, scripts_runner, and worktrees."""
 
@@ -258,6 +276,7 @@ class AppWorkflowRuntime:
             prompt,
         )
         content = live.blocks
+        proposals: list[str] = []
         usage: dict[str, Any] = {}
 
         def emit(name: str, data: dict[str, Any]) -> None:
@@ -319,7 +338,7 @@ class AppWorkflowRuntime:
                             raise BudgetExceededError(violation)
             except StopAsyncIteration:
                 text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
-                return TurnOutcome(status="complete", text=text, usage=usage)
+                return TurnOutcome(status="complete", text=text, usage=usage, proposal=proposal_from(proposals, content))
             except BudgetExceededError as exc:
                 text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
                 return TurnOutcome(status="error", text=text, usage=usage, error=exc.violation.to_error_dict())
@@ -339,6 +358,8 @@ class AppWorkflowRuntime:
         if agent is not None:
             async def ask_permission(request: PermissionRequest) -> Decision:
                 if mode != "code":
+                    if proposed := proposed_text(request):
+                        proposals.append(proposed)
                     # Plans and reviews only look: no approval level lets them change anything
                     reads = request.kind in policy.READING and not request.outside_project
                     verdict, reason = policy.decide(request, "ask", [], settings, cwd) if reads else ("deny", None)
@@ -588,13 +609,16 @@ class WorkflowManager:
             if asked.workflow_id == workflow_id and not asked.future.done() and self.decide(workflow_id, asked.request, asked.cwd)[0] == "allow":
                 asked.future.set_result(Decision("allow", automatic=True))
 
-    def set_permissions(self, workflow_id: str, *, approval_mode: str | None, auto_approve: list[str] | None) -> WorkflowSnapshot:
+    def set_permissions(self, workflow_id: str, *, approval_mode: str | None, auto_approve: list[str] | None,
+                        allow_rules: list[dict[str, Any]] | None = None) -> WorkflowSnapshot:
         """Applies from the next operation on, also to what is waiting right now."""
         changes: dict[str, Any] = {}
         if approval_mode is not None:
             changes["approval_mode"] = policy.clamp(approval_mode, self.state.settings)
         if auto_approve is not None:
             changes["auto_approve"] = auto_approve
+        if allow_rules is not None:
+            changes["allow_rules"] = allow_rules
         self._configure(workflow_id, changes)
         snap = self.get(workflow_id)
         assert snap is not None
@@ -704,6 +728,27 @@ class WorkflowManager:
                 stream.mark_complete()
             return True
         return False
+
+    def active(self, workflow_id: str) -> bool:
+        task = self.tasks.get(workflow_id)
+        return task is not None and not task.done()
+
+    def busy_in(self, *projects: str) -> bool:
+        """Whether a graph is at work on one of these projects (its copies are made while it runs)."""
+        return any(self.active(workflow_id) and config.get("project") in projects for workflow_id, config in list(self.configs.items()))
+
+    def delete(self, workflow_id: str) -> None:
+        """The run, its steps and its record. Changed files, copies and commits stay."""
+        if self.active(workflow_id):
+            raise RuntimeError("workflow_already_running")
+        with self.state.sessions.begin() as session:
+            row = session.get(WorkflowRun, workflow_id)
+            if row is None:
+                raise KeyError(workflow_id)
+            session.delete(row)
+        workflow_output.delete(self.state.settings.omni_data_dir, workflow_id)
+        self.tasks.pop(workflow_id, None)
+        self.streams.pop(workflow_id, None)
 
     def _launch(self, workflow_id: str, *, resume_input: dict[str, Any] | None) -> None:
         stream = _LiveStream()
