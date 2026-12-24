@@ -21,12 +21,12 @@ def agent(tmp_path, billing="subscription", **values) -> ClaudeCodeAgent:
     return ClaudeCodeAgent(settings, billing)
 
 
-def turn(tmp_path, mode="code", temporary=False, ask=None, sessions=None) -> Turn:
+def turn(tmp_path, mode="code", temporary=False, ask=None, sessions=None, read_files=False) -> Turn:
     async def allow(request):
         return Decision("allow")
     return Turn(conversation_id="c", mode=mode, cwd=tmp_path, model="haiku", text="q", prompt="q", fresh_prompt="all q",
                 unseen=[], earlier=[], native_session=None, temporary=temporary, effort=None,
-                ask_permission=ask or allow, on_session=(sessions.append if sessions is not None else lambda _id: None))
+                ask_permission=ask or allow, on_session=(sessions.append if sessions is not None else lambda _id: None), read_files=read_files)
 
 
 def test_environment_never_leaks_keys_or_proxies(tmp_path, monkeypatch):
@@ -83,6 +83,11 @@ def test_options_for_chat_and_code(tmp_path):
     # Only web search, which runs on Anthropic's side and needs no approval; nothing runs on this machine
     assert chat.tools == ["WebSearch"] and chat.allowed_tools == ["WebSearch"]
     assert chat.can_use_tool is None and chat.setting_sources == [] and chat.strict_mcp_config
+    # Planning and reviewing in a graph: reading only, without secrets; anything else has no tool
+    reading = claude.turn_options(turn(tmp_path, mode="chat", read_files=True), None)
+    assert reading.tools == ["Read", "Grep", "Glob", "WebSearch"] and reading.allowed_tools == ["WebSearch"]
+    assert reading.can_use_tool is not None and reading.permission_mode == "default"
+    assert {"Read(**/.env)", "Read(**/.env.*)", "Read(**/id_rsa)", "Read(**/.git/**)", "Read(**/*.pem)"} <= set(reading.disallowed_tools)
     off = agent(tmp_path, omni_allow_claude_subscription=True, omni_chat_web_search=False)
     assert off.turn_options(turn(tmp_path, mode="chat"), None).tools == []
     (tmp_path / "CLAUDE.md").write_text("日本語で答える")

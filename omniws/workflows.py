@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import blocks, shared_log, workflow_output
+from . import blocks, project_context, shared_log, workflow_output
 from .agents import policy
 from .agents.base import Decision, PermissionRequest, Turn
 from .agents.opencode import FREE, PROVIDER_IDS
@@ -269,6 +269,14 @@ class AppWorkflowRuntime:
                 agent = opencode
                 agent_model = opencode.model_ref(target.provider, target.model)
 
+        # Planning and reviewing need to see the project: by the agent's own reading tools, or as text in the prompt
+        reads = mode != "code" and bool(getattr(agent, "can_read_files", False))
+        if reads:
+            prompt += "\n\nこのプロジェクトのファイルは読めます。必要なファイルを読んで、実際の内容にもとづいて答えてください（編集とコマンドの実行はできません）。"
+        elif mode != "code":
+            shown = await asyncio.to_thread(project_context.describe, cwd, settings, prompt)
+            prompt += f"\n\n{shown}" if shown else ""
+
         workflow_id = str(metadata.get("workflow_id") or "")
         live = LiveTurn(
             {"step_seq": metadata.get("step_seq"), "node_id": metadata.get("node_id"), "attempt": metadata.get("attempt"),
@@ -400,6 +408,7 @@ class AppWorkflowRuntime:
                 effort=target.effort,
                 ask_permission=ask_permission,
                 on_session=lambda _sid: None,
+                read_files=reads,
             )
             return await recorded(agent.run(turn))
 
@@ -454,6 +463,12 @@ class AppWorkflowRuntime:
             diff = run_git("diff", "HEAD", "--no-ext-diff", "--no-textconv")
             if not diff:
                 diff = run_git("diff", "--no-ext-diff", "--no-textconv")
+            # New files are not in the diff: a review has to see them too
+            for path in project_context.files(cwd, self.state.settings, "--others"):
+                if len(diff) > max_chars:
+                    break
+                content = project_context.text(cwd, path, self.state.settings)
+                diff += f"\n新規ファイル: {path}\n" + (content if content is not None else "（内容は表示できません）") + "\n"
             if len(diff) > max_chars:
                 diff = diff[:max_chars] + "\n... (diff truncated)"
             return {"status": status, "files": files, "diff": diff}

@@ -356,3 +356,42 @@ def test_a_copy_with_changes_is_only_removed_on_purpose(make):
         removed = client.delete(url, params={"discard": True})
         assert removed.status_code == 200, removed.text
         assert not folder.exists()
+
+
+def test_planning_and_review_see_the_project_but_no_secrets(make, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("OUTSIDE")
+    with TestClient(make()) as client:
+        login(client)
+        root = client.app.state.settings.omni_projects_dir / "app"
+        for name, content in {".env": "SECRET-A", "server.pem": "SECRET-B", ".gitignore": "ignored.txt\n", "ignored.txt": "IGNORED",
+                              "AGENTS.md": "NOTES", "other.txt": "UNRELATED"}.items():
+            (root / name).write_text(content)
+        (root / "link.txt").symlink_to(outside)
+        (root / "alias.txt").symlink_to(root / ".env")
+        run = start(client, "plan-code-review", goal="a.txt と link.txt と alias.txt と .env を直す", approval_mode="auto", auto_approve=["plan_gate"])
+        status(client, run, "waiting_approval", "failed")
+        prompts = {turn["node_id"]: turn["prompt"] for turn in turns(client, run)}
+        assert "# a.txt の内容\na\n" in prompts["planner"] and "NOTES" in prompts["planner"] and "other.txt" in prompts["planner"]
+        assert "server.pem" not in prompts["planner"]
+        assert "新規ファイル: new.txt\nhi" in prompts["evaluator"]
+        for text in (prompts["planner"], prompts["evaluator"]):
+            assert [word for word in ("SECRET", "OUTSIDE", "IGNORED") if word in text] == []
+        assert "プロジェクトのファイル一覧" not in prompts["coder"]  # it has its own tools
+
+
+def test_an_agent_that_can_read_gets_the_tools_instead_of_the_text(make):
+    class Reader(Planner):
+        can_read_files = True
+
+        async def run(self, turn):
+            self.reads = (turn.mode, turn.read_files)
+            async for update in super().run(turn):
+                yield update
+
+    reader = Reader("tool")
+    with TestClient(make(agents={"planner": reader})) as client:
+        login(client)
+        run = start(client, "plan-code-review", planner={"provider": "planner", "model": "m1"})
+        status(client, run, "waiting_approval")
+        assert reader.reads == ("chat", True) and "ファイル一覧" not in reader.prompts[0] and "読めます" in reader.prompts[0]

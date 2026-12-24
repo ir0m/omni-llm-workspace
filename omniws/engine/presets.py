@@ -468,7 +468,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
     async def evaluator(ctx: NodeContext) -> NodeResult:
         project = str(ctx.state.get("work_project") or ctx.config["project"])
         target = _target_for(ctx.config, "evaluator", fallback="coder")
-        diff_info = await runtime.git_diff_summary(project)
+        diff_info = await runtime.git_diff_summary(project, max_chars=24_000)
         review_round = int(ctx.state.get("review_round") or 0) + 1
         prompt = "\n".join([
             "あなたは独立したコードレビュー担当（Evaluator）です。ファイルは変更せず、以下の目標・計画・Git 差分を厳密に採点してください。",

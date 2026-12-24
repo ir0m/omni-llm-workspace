@@ -70,6 +70,8 @@ class Turn:
     # Code with Claude Code: start in plan mode, and report when the agent enters or leaves it
     plan: bool = False
     on_plan: Callable[[bool], None] | None = None
+    # Chat inside a project (planning, reviewing): the agent may look at its files, and nothing else
+    read_files: bool = False
 
 
 class Agent(Protocol):

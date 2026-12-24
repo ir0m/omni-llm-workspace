@@ -33,6 +33,7 @@ from ..config import Settings
 from ..events import Update, message_chunk, thought_chunk, usage_update
 from ..providers.base import ModelInfo, ProviderError
 from .base import PermissionRequest, Turn, inside
+from .policy import SENSITIVE_DIRS, SENSITIVE_FILES
 
 OUTPUT_LIMIT = 12_000
 INFO_SECONDS = 600
@@ -142,6 +143,12 @@ def expand_imports(text: str, cwd: Path) -> str:
     return "\n".join(lines)
 
 
+READ_TOOLS = ["Read", "Grep", "Glob"]
+# Nobody is asked while a model only reads, so everything the policy calls sensitive is closed to it
+SECRET_READS = ["Read(**/.env.*)", "Read(**/*.p12)", "Read(**/*.pfx)", "Read(**/*.keystore)",
+                *(f"Read(**/{name})" for name in sorted(SENSITIVE_FILES)), *(f"Read(**/{name}/**)" for name in sorted(SENSITIVE_DIRS))]
+
+
 def claude_md(cwd: Path) -> str | None:
     """The project's CLAUDE.md (and CLAUDE.local.md), the only part of the project's Claude settings that is used."""
     parts = []
@@ -219,6 +226,7 @@ def find_executable(choice: str = "auto") -> str | None:
 
 class ClaudeCodeAgent:
     label = "Claude Code"
+    can_read_files = True  # in Chat with Turn.read_files, by tools that only read
 
     def __init__(self, settings: Settings, billing: str, cli_path: str | None = None) -> None:
         self.settings = settings
@@ -422,6 +430,12 @@ class ClaudeCodeAgent:
             # Chat: no tools on this machine. Web search runs on Anthropic's side (WebFetch would fetch from here).
             web = ["WebSearch"] if self.settings.omni_chat_web_search else []
             values.update(tools=web, allowed_tools=web)
+            if turn.read_files:
+                prompt = {"type": "preset", "preset": "claude_code"}
+                if (instructions := claude_md(turn.cwd)):
+                    prompt["append"] = instructions
+                values.update(tools=[*READ_TOOLS, *web], system_prompt=prompt, can_use_tool=self.permission_handler(turn),
+                              permission_mode="default", disallowed_tools=[*self.secret_reads(), *SECRET_READS])
         else:
             prompt: dict[str, Any] = {"type": "preset", "preset": "claude_code"}
             if (instructions := claude_md(turn.cwd)):
