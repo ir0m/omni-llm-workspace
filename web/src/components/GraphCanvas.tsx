@@ -19,6 +19,7 @@ function Mark({ state }: { state: NodeState }) {
 }
 
 const H = 62
+const NAME = { fontSize: 11, fill: 'currentColor', stroke: 'var(--color-surface)', strokeWidth: 5, paintOrder: 'stroke' }
 
 export default function GraphCanvas({ graph, width, stateOf, note, selected, onSelect }: {
   graph: WorkflowPreset['graph']; width: number
@@ -42,26 +43,25 @@ export default function GraphCanvas({ graph, width, stateOf, note, selected, onS
   return <div className="relative" style={total} role="group" aria-label="作業の流れ">
     <svg width={total.width} height={total.height} className="absolute inset-0 text-muted" aria-hidden>
       <defs><marker id="graph-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 8 4 0 8z" fill="currentColor" /></marker></defs>
-      {graph.edges.map((edge) => {
+      {/* The names of the ways back last: no line may cross them */}
+      {[false, true].map((names) => graph.edges.map((edge) => {
         const [from, to] = [index.get(edge.from)!, index.get(edge.to)!]
         const [a, b] = [at(from), at(to)]
         const key = `${edge.from}-${edge.to}`
-        if (to > from) return <path key={key} fill="none" stroke="currentColor" strokeOpacity=".6" markerEnd="url(#graph-arrow)"
+        if (to > from) return !names && <path key={key} fill="none" stroke="currentColor" strokeOpacity=".6" markerEnd="url(#graph-arrow)"
           d={across ? `M${a.x + nodeWidth} ${a.y + H / 2}H${b.x - 2}` : `M${a.x + 28} ${a.y + H}V${b.y - 2}`} />
         const span = from - to
         if (across) {
           const [x1, x2, y] = [a.x + nodeWidth * 0.4, b.x + nodeWidth * (span > 1 ? 0.45 : 0.65), a.y + H]
           const depth = 4 + span * 24
-          return <g key={key}><path fill="none" stroke="currentColor" strokeOpacity=".6" strokeDasharray="4 3" markerEnd="url(#graph-arrow)"
+          return names ? <text key={key} {...NAME} x={(x1 + x2) / 2} y={y + depth + 13} textAnchor="middle">{edge.label}</text> : <path key={key} fill="none" stroke="currentColor" strokeOpacity=".6" strokeDasharray="4 3" markerEnd="url(#graph-arrow)"
             d={`M${x1} ${y}v${depth - 8}q0 8 -8 8H${x2 + 8}q-8 0 -8 -8V${y + 2}`} />
-          <text x={(x1 + x2) / 2} y={y + depth + 13} textAnchor="middle" fontSize="11" fill="currentColor">{edge.label}</text></g>
         }
         const [y1, y2, x] = [a.y + H * 0.4, b.y + H * (span > 1 ? 0.45 : 0.65), a.x + nodeWidth]
         const depth = 8 + span * 16
-        return <g key={key}><path fill="none" stroke="currentColor" strokeOpacity=".6" strokeDasharray="4 3" markerEnd="url(#graph-arrow)"
+        return names ? <text key={key} {...NAME} x={x + depth + 5} y={span > 1 ? y1 - 14 : (y1 + y2) / 2 + 4}>{edge.label}</text> : <path key={key} fill="none" stroke="currentColor" strokeOpacity=".6" strokeDasharray="4 3" markerEnd="url(#graph-arrow)"
           d={`M${x} ${y1}h${depth - 8}q8 0 8 -8V${y2 + 8}q0 -8 -8 -8H${x + 2}`} />
-        <text x={x + depth + 5} y={span > 1 ? y1 - 14 : (y1 + y2) / 2 + 4} fontSize="11" fill="currentColor">{edge.label}</text></g>
-      })}
+      }))}
     </svg>
     {graph.nodes.map((node, position) => {
       const { icon: Icon, label } = ROLE[node.role]
