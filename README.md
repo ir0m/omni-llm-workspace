@@ -18,7 +18,7 @@
 
 自分のサーバーで動かす、利用者 1 人のための AI ワークスペースです。Claude・Codex・Gemini・ローカル LLM と、コード・文書・端末・Git を、ブラウザのようなタブと分割画面で並べて使えます。PC でもスマホでも、続きから。
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/hero.webp"><img src="assets/screenshots/light/hero.webp" alt="チャット、コード、端末を並べた画面"></picture>
+<img src="assets/screenshots/hero.webp" alt="「大学」スペースに授業ごとのフォルダが並び、線形代数のチャットを開いた画面" width="100%">
 
 | | |
 |---|---|
@@ -30,101 +30,46 @@
 
 ## 見る
 
-<sub>デモ用のデータとモデルで撮影しています。GitHub の表示に合わせて、明るい画面と暗い画面が切り替わります。</sub>
+<sub>大学の授業と個人開発を例にした、デモ用のデータとモデルで撮影しています。</sub>
 
-### AI に任せる
+### 並べて進める
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/graph.webp"><img src="assets/screenshots/light/graph.webp" alt="グラフ: 実装計画の承認を待っている画面"></picture>
+<img src="assets/screenshots/split.webp" alt="時間割アプリのチャット、コード、テストの結果を 3 つに分割して並べた画面" width="100%">
 
-**グラフ** — いまどこまで進んだかが図でわかり、判断が必要な所で止まります。再起動しても続きから再開します。
+**分割** — AI に相談しながらコードを読み、その場でテストを走らせる。分割した配置はタブ一覧にも出て、そこから組み替えられます。
 
-<table>
-<tr>
-<td width="50%" valign="top">
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/approval.webp"><img src="assets/screenshots/light/approval.webp" alt="エージェントの編集を差分で確認する画面"></picture>
-
-<b>変更は、差分を見てから</b><br>編集もコマンドも、許可するまで実行されません。承認の細かさは選べます。
-
-</td>
-<td width="50%" valign="top">
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/code.webp"><img src="assets/screenshots/light/code.webp" alt="エージェントが実装とテストを終えた会話"></picture>
-
-<b>計画・編集・テストをひと続きに</b><br>エージェントの作業が会話に残り、変えた行をすぐ横に開けます。
-
-</td>
-</tr>
-</table>
-
-### 書く・描く・発表する
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/typst.webp"><img src="assets/screenshots/light/typst.webp" alt="Typst の原稿とコンパイルした PDF を並べた画面"></picture>
-
-**Typst / LaTeX** — 保存するたびにコンパイルし、PDF と行番号つきの診断を横に表示します。
+### 読む・書く
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/notes.webp"><img src="assets/screenshots/light/notes.webp" alt="数式と図を含む Markdown ノートの画面"></picture>
+<img src="assets/screenshots/pdf.webp" alt="蛍光ペンを引いた講義スライドの PDF と、その内容を質問したチャットを並べた画面" width="100%">
 
-<b>つながるノート</b><br>Obsidian 形式のリンク・callout・数式・Mermaid 図・バックリンク。
+<b>PDF を読みながら質問</b><br>講義スライドに線を引き、開いているページをそのまま AI へ。
 
 </td>
 <td width="50%" valign="top">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/ink.webp"><img src="assets/screenshots/light/ink.webp" alt="方眼紙に軌道の図を描いた手書きノート"></picture>
+<img src="assets/screenshots/typst.webp" alt="物理学実験レポートの Typst 原稿と、コンパイルした PDF を並べた画面" width="100%">
 
-<b>手書きノート</b><br>筆圧に対応し、SVG で保存。描いた図をそのまま AI に渡せます。
+<b>Typst / LaTeX でレポート</b><br>保存するたびにコンパイルし、PDF と行番号つきの診断を横に表示。
 
 </td>
 </tr>
 </table>
 
-<table>
-<tr>
-<td width="50%" valign="top">
+### まとめる
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/slides.webp"><img src="assets/screenshots/light/slides.webp" alt="現在と次のスライド、ノートが並ぶ発表者ビュー"></picture>
+<img src="assets/screenshots/folders.webp" alt="授業ごとのフォルダ、タブのメニュー、分割の配置を表示した 3 つのタブ一覧" width="100%">
 
-<b>発表者ビュー</b><br>次のスライド・ノート・タイマー。投影画面とは双方向に同期します。
-
-</td>
-<td width="50%" valign="top">
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/changes.webp"><img src="assets/screenshots/light/changes.webp" alt="変更の一覧と差分の画面"></picture>
-
-<b>変更とコミット</b><br>差分を見て、ステージして、コミットするまで。
-
-</td>
-</tr>
-</table>
+**スペースとフォルダ** — 大学と個人開発はスペースで、授業やアプリはフォルダで分ける。ドラッグで並べ替えられます。
 
 ### どこからでも
 
-<table>
-<tr>
-<td width="50%" valign="top">
+<img src="assets/screenshots/mobile.webp" alt="スマホでチャット、講義スライド、タブの一覧を表示した 3 つの画面" width="100%">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/home.webp"><img src="assets/screenshots/light/home.webp" alt="プロジェクトと最近のチャットの一覧"></picture>
-
-<b>プロジェクトから始める</b><br>チャット・グラフ・ファイル・端末が、プロジェクトごとにまとまります。
-
-</td>
-<td width="50%" valign="top">
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark/search.webp"><img src="assets/screenshots/light/search.webp" alt="タブやチャットを横断検索する画面"></picture>
-
-<b>ひとつの検索で移動</b><br>タブ・プロジェクト・チャット・ファイルへ <kbd>⌘K</kbd> / <kbd>Ctrl K</kbd>。
-
-</td>
-</tr>
-</table>
-
-<img src="assets/screenshots/mobile.webp" alt="スマホで会話、承認、タブの一覧を表示した 3 つの画面" width="100%">
-
-**スマホ** — 同じスペースとタブを、片手で。外出先から承認もできます。
+**スマホ** — 同じスペースとタブを、通学中でも片手で。
 
 ## しくみ
 
