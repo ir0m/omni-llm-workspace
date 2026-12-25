@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
@@ -12,11 +13,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import app_settings, project_context, projects
+from .. import app_settings, checkpoints, project_context, projects
 from ..agents import policy
 from ..agents.base import Decision
 from ..engine.harness import VERIFY_CONTRACTS_KEY
 from ..engine.presets import PRESET_CATALOG
+from . import worktrees
 
 HEARTBEAT_SECONDS = 15
 router = APIRouter(prefix="/api/workflows")
@@ -61,7 +63,7 @@ def allowed(rules: list[AllowRule], known: list[dict[str, Any]]) -> list[dict[st
 
 
 class CreateWorkflowBody(BaseModel):
-    kind: Literal["verify-fix", "plan-code-review", "parallel-fanout"]
+    kind: Literal["verify-fix", "plan-code-review", "parallel-fanout", "research"]
     project: str = Field(min_length=1, max_length=200)
     title: str = Field(default="", max_length=200)
     goal: str = Field(default="", max_length=100_000)
@@ -95,6 +97,12 @@ class PermissionsBody(BaseModel):
 class AnswerBody(BaseModel):
     outcome: Literal["allow", "allow_always", "deny"]
     message: str | None = Field(default=None, max_length=4000)
+
+
+class RestoreBody(BaseModel):
+    project: str = Field(min_length=1, max_length=200)  # the copy
+    checkpoint: str = Field(min_length=1, max_length=64)  # the id of a turn, or of the last step back
+    label: str = Field(default="", max_length=200)
 
 
 class GateDecisionBody(BaseModel):
@@ -151,6 +159,8 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
     asked = body.goal.strip() or (tasks[0] if tasks else body.kind)
     more = f"（ほか {len(tasks) - 1} 件）" if not body.goal.strip() and len(tasks) > 1 else ""
     title = body.title.strip() or asked.splitlines()[0][:100] + more
+    if body.kind == "research":
+        verify_command = None  # it only reads
     config: dict[str, Any] = {
         "goal": body.goal.strip(),
         "tasks": [t.strip() for t in body.tasks if t.strip()],
@@ -165,7 +175,7 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         "rubric_path": rubric_path,
         "review_parts": body.review_parts,
         "max_parallel": body.max_parallel,
-        "use_worktree": body.use_worktree,
+        "use_worktree": body.use_worktree and body.kind != "research",
         "approval_mode": policy.clamp(body.approval_mode, state.settings),
         "auto_approve": body.auto_approve,
         "allow_rules": allowed(body.allow_rules, []),
@@ -296,6 +306,42 @@ async def cancel_workflow(workflow_id: str, request: Request):
     if snap is None:
         raise HTTPException(status_code=404, detail="workflow_not_found")
     return {"cancelled": request.app.state.workflows.cancel(workflow_id)}
+
+
+@router.post("/{workflow_id}/restore")
+async def restore_copy(workflow_id: str, body: RestoreBody, request: Request):
+    """Turns a working copy back to how it was before a turn (or before the last such step back)."""
+    state = request.app.state
+    workflows = state.workflows
+    snap = await run_in_threadpool(workflows.get, workflow_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="workflow_not_found")
+    undo = str(uuid.uuid4())
+
+    def turn_back():
+        worktrees.check_write(state, "git reset --hard")
+        record = worktrees.read_record(state, body.project)
+        if record["source"] != snap.project:
+            raise HTTPException(status_code=404, detail="この実行の作業コピーではありません")
+        worktrees.check_idle(state, body.project)
+        if workflows.busy_in(body.project):
+            raise HTTPException(status_code=409, detail="この作業コピーでグラフを実行中です")
+        _source, child = worktrees.managed(state, body.project, record)
+        try:
+            checkpoints.restore(child.root, record["branch"], workflow_id, body.checkpoint, undo, body.project, state.settings)
+        except checkpoints.CheckpointError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return workflows.restored(workflow_id, body.project, body.checkpoint, undo, body.label.strip())
+
+    async with state.worktree_lock, state.external_sessions.lock:
+        if workflows.active(workflow_id) or workflow_id in workflows.restoring:
+            raise HTTPException(status_code=409, detail="実行中は戻せません。停止するか、終わってから戻してください")
+        workflows.restoring.add(workflow_id)
+        try:
+            changed = await worktrees.operation(turn_back)
+        finally:
+            workflows.restoring.discard(workflow_id)
+    return changed.to_dict(include_steps=True)
 
 
 @router.delete("/{workflow_id}")

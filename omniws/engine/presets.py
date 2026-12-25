@@ -91,6 +91,27 @@ PRESET_CATALOG: list[dict[str, Any]] = [
             ],
         },
     },
+    {
+        "kind": "research",
+        "name": "分担して調査",
+        "description": "問いを3〜5件に分けて並行で調べ、1つの報告にまとめます。ファイルは変更しません。",
+        "best_for": "調べもの・現状の把握・原因の調査",
+        "supports_evaluator": False,
+        "supports_tasks": False,
+        "supports_worktree": False,
+        "default_worktree": False,
+        "graph": {
+            "nodes": [
+                _node("split", "分担", "ai", "問いを独立に調べられる項目に分けます"),
+                _node("research", "調査", "ai", "項目ごとに並行して調べ、要点と根拠だけを返します"),
+                _node("synthesis", "まとめ", "ai", "調べた結果を突き合わせ、1つの報告にします"),
+            ],
+            "edges": [
+                {"from": "split", "to": "research", "label": ""},
+                {"from": "research", "to": "synthesis", "label": ""},
+            ],
+        },
+    },
 ]
 
 
@@ -272,6 +293,18 @@ def parse_trial(text: str, commands: list[str], changed: str) -> dict[str, Any]:
     if trial["reason"]:
         trial["verdict"] = "unclear"
     return trial
+
+
+def _turned_back(ctx: NodeContext) -> str:
+    """The user brought back an earlier state of a copy: no check so far was about what is there now."""
+    copies = (ctx.state.get("restored") or {}).values()
+    return "作業コピーを前の状態に戻したため、これまでの確認結果は今の内容と合いません" if any(item.get("stale") for item in copies) else ""
+
+
+def _add_usage(total: dict[str, Any], usage: dict[str, Any]) -> None:
+    for key, value in usage.items():
+        if isinstance(value, (int, float)):
+            total[key] = total.get(key, 0) + value
 
 
 def _automatic(ctx: NodeContext) -> bool:
@@ -557,7 +590,7 @@ def build_plan_code_review_graph(
                 usage=usage,
                 error={"code": "coder_failed", "message": summary},
             )
-        return NodeResult(status="ok", state_patch={"coder_result": detail, "review_feedback": ""}, summary=summary, usage=usage)
+        return NodeResult(status="ok", state_patch={"coder_result": detail, "review_feedback": "", "restored": {}}, summary=summary, usage=usage)
 
     async def verifier(ctx: NodeContext) -> NodeResult:
         target = ModelTarget.from_dict(ctx.config.get("verifier"))
@@ -716,6 +749,7 @@ def build_plan_code_review_graph(
                        else "レビューで確認できない基準があります" if evaluation.get("unclear") and evaluation.get("criteria")
                        else "レビューの結果を読み取れませんでした" if evaluation.get("unclear")
                        else "変更されたファイルがありません" if not diff_info.get("files") else "")
+            stopped = _turned_back(ctx) or stopped
             if _automatic(ctx) and not stopped:
                 return NodeResult(status="ok", state_patch={"finish_decision": "approve"}, summary="実地確認とレビューに合格したため、自動で承認しました" if trial else "レビューに合格したため、自動で承認しました")
             preview = "\n\n".join(
@@ -896,6 +930,7 @@ def build_parallel_fanout_graph(
     async def finish_gate(ctx: NodeContext) -> NodeResult:
         failed = sum(1 for item in ctx.state.get("fanout_results") or [] if not item.get("ok"))
         stopped = f"{failed}件の作業が失敗しました" if failed else "同じファイルを変更した作業があります" if ctx.state.get("overlapping_files") else ""
+        stopped = _turned_back(ctx) or stopped
         if ctx.resume_input is None and _automatic(ctx) and not stopped:
             return NodeResult(status="ok", state_patch={"finish_decision": "approve"}, summary="すべて成功し、変更の重なりもないため、自動で承認しました")
         if ctx.resume_input is None:
@@ -934,6 +969,125 @@ def build_parallel_fanout_graph(
     )
 
 
+# --- Preset 4: research (orchestrator and workers, read-only) --------------------------------------------
+
+MAX_ANGLES = 5
+
+
+def parse_angles(text: str) -> list[dict[str, str]]:
+    for obj in _json_objects(text):
+        angles = []
+        for item in obj.get("angles") if isinstance(obj.get("angles"), list) else []:
+            title = str(item.get("title") or "").strip() if isinstance(item, dict) else ""
+            question = str(item.get("question") or "").strip() if isinstance(item, dict) else ""
+            if title or question:
+                angles.append({"title": (title or question).splitlines()[0][:80], "question": (question or title)[:4000]})
+        if angles:
+            return angles[:MAX_ANGLES]
+    return []
+
+
+def build_research_graph(runtime: WorkflowRuntime, *, max_parallel_ceiling: int = 3) -> GraphSpec:
+    async def ask(ctx: NodeContext, target: ModelTarget, prompt: str, **about: Any) -> TurnOutcome:
+        return await runtime.run_turn(
+            project=str(ctx.config["project"]),
+            target=target,
+            prompt=prompt,
+            mode="chat",  # reads at most
+            fresh_session=True,
+            budget=RunBudget.from_dict(ctx.config.get("run_budget")),
+            metadata={"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, "step_seq": ctx.step_seq, **about},
+        )
+
+    async def split(ctx: NodeContext) -> NodeResult:
+        shape = {"angles": [{"title": "短い名前", "question": "この項目で答えを出す問いと、見るべき場所"}]}
+        prompt = "\n".join([
+            "あなたは調査の取りまとめ役です。次の問いを、別々の担当が互いを待たずに調べられる 3〜5 件の項目に分けてください。",
+            "- 項目どうしが重ならず、合わせると問い全体に答えられるようにしてください。",
+            "- 担当は互いの項目も、この会話も見られません。question だけで何を調べるか分かるように書いてください。",
+            "- まだ答えは書かないでください。",
+            "必ず次の JSON 形式だけを返してください:",
+            f"```json\n{json.dumps(shape, ensure_ascii=False)}\n```",
+            "",
+            f"# 問い\n{ctx.config.get('goal') or ''}",
+        ])
+        usage: dict[str, Any] = {}
+        for attempt in (1, 2):
+            turn = await ask(ctx, _target_for(ctx.config, "planner"), prompt, attempt=attempt)
+            _add_usage(usage, turn.usage)
+            if turn.status != "complete":
+                return NodeResult(status="fail", summary="分担を決められませんでした", usage=usage,
+                                  error=turn.error or {"code": "split_failed", "message": "分担を決められませんでした"})
+            if angles := parse_angles(turn.text):
+                titles = "、".join(item["title"] for item in angles)
+                return NodeResult(status="ok", state_patch={"angles": angles}, summary=f"{len(angles)}件に分けました: {titles}", usage=usage)
+        return NodeResult(status="fail", summary="分担を読み取れませんでした（2回試しました）", usage=usage,
+                          error={"code": "split_unreadable", "message": "分担を読み取れませんでした。別のモデルか、別の書き方で試してください"})
+
+    async def research(ctx: NodeContext) -> NodeResult:
+        angles = list(ctx.state.get("angles") or [])
+        together = asyncio.Semaphore(max(1, max_parallel_ceiling))
+
+        async def one(number: int, angle: dict[str, str]) -> TurnOutcome:
+            async with together:
+                return await ask(ctx, _target_for(ctx.config, "coder"), "\n".join([
+                    "あなたは調査の担当の1人です。次の項目だけを調べてください。ファイルの変更はしません。",
+                    "返答は、取りまとめ役が読む要約だけにしてください（目安は 800 文字まで）:",
+                    "- 結論",
+                    "- 根拠（ファイル:行、または出典。確かめたことと推測を分ける）",
+                    "- 分からなかったこと",
+                    "",
+                    f"# 項目\n{angle['title']}\n{angle['question']}",
+                    "",
+                    f"# 全体の問い（参考）\n{ctx.config.get('goal') or ''}",
+                ]), part=f"{number}. {angle['title']}")
+
+        turns = await asyncio.gather(*(one(number, angle) for number, angle in enumerate(angles, 1)))
+        usage: dict[str, Any] = {}
+        findings = []
+        for angle, turn in zip(angles, turns, strict=True):
+            _add_usage(usage, turn.usage)
+            ok = turn.status == "complete" and bool(turn.text.strip())
+            why = str((turn.error or {}).get("message") or "返答が空でした")
+            findings.append({"title": angle["title"], "ok": ok, "text": turn.text.strip()[:8000] if ok else "", "error": "" if ok else why})
+        good = sum(1 for item in findings if item["ok"])
+        if not good:
+            return NodeResult(status="fail", state_patch={"findings": findings}, summary="どの項目も調べられませんでした", usage=usage,
+                              error={"code": "research_failed", "message": f"どの項目も調べられませんでした: {findings[0]['error'] if findings else ''}"})
+        return NodeResult(status="ok", state_patch={"findings": findings}, summary=f"{len(findings)}件のうち{good}件を調べました", usage=usage)
+
+    async def synthesis(ctx: NodeContext) -> NodeResult:
+        findings = list(ctx.state.get("findings") or [])
+        missing = [item for item in findings if not item["ok"]]
+        turn = await ask(ctx, _target_for(ctx.config, "planner"), "\n".join([
+            "あなたは調査の取りまとめ役です。担当者の報告をもとに、問いへの答えを Markdown の報告にまとめてください。",
+            "- 最初に結論を書き、続けて根拠を書いてください。根拠の場所（ファイル:行、出典）は残してください。",
+            "- 報告どうしが食い違うときは、隠さずに両方を示してください。報告にないことを、確かめたように書かないでください。",
+            "- 最後に、分からなかったことと、次に確かめるとよいことを書いてください。",
+            "",
+            f"# 問い\n{ctx.config.get('goal') or ''}",
+            *(f"\n# 報告: {item['title']}\n{item['text']}" for item in findings if item["ok"]),
+            *(["", "# 調べられなかった項目（報告にも明記すること）", *(f"- {item['title']}" for item in missing)] if missing else []),
+        ]))
+        report = turn.text.strip()
+        if turn.status != "complete" or not report:
+            return NodeResult(status="fail", summary="報告をまとめられませんでした", usage=turn.usage,
+                              error=turn.error or {"code": "synthesis_failed", "message": "まとめの返答が空でした。各項目の調査結果は残っています"})
+        return NodeResult(status="ok", state_patch={"report": report}, summary="報告をまとめました" + (f"（{len(missing)}件は調べられませんでした）" if missing else ""), usage=turn.usage)
+
+    return GraphSpec(
+        kind="research",
+        entry="split",
+        nodes={
+            "split": NodeSpec("split", "agent_turn", split),
+            "research": NodeSpec("research", "parallel_map", research),
+            "synthesis": NodeSpec("synthesis", "agent_turn", synthesis),
+        },
+        edges={"split": lambda _s: "research", "research": lambda _s: "synthesis", "synthesis": lambda _s: END},
+        max_steps=10,
+    )
+
+
 def build_preset_graph(
     kind: str,
     runtime: WorkflowRuntime,
@@ -955,4 +1109,6 @@ def build_preset_graph(
             global_max_attempts=global_max_attempts,
             max_parallel_ceiling=max_parallel_ceiling,
         )
+    if kind == "research":
+        return build_research_graph(runtime, max_parallel_ceiling=max_parallel_ceiling)
     raise ValueError(f"未知のワークフロー種別です: {kind}")

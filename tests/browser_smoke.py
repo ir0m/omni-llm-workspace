@@ -11,6 +11,7 @@ and failure-<part>.png shows the page when a step fails. The two parts have a se
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -26,6 +27,12 @@ REVIEW = """```json
 {"criteria": [{"id": "goal", "verdict": "pass", "evidence": "hello.txt:1 頼まれたファイルがある"}, {"id": "correct", "verdict": "pass", "evidence": "npm test が通る"},
  {"id": "safe", "verdict": "pass", "evidence": "秘密情報を扱わない"}, {"id": "tests", "verdict": "unclear", "evidence": "テストの変更が見つからない"}],
  "summary": "目標は満たしているが、テストを確認できない", "issues": []}
+```"""
+
+RESEARCH = """## 結論
+入口は main.py です。
+```json
+{"angles": [{"title": "入口", "question": "main.py は何をするか"}, {"title": "テスト", "question": "テストはあるか"}, {"title": "依存", "question": "依存は何か"}]}
 ```"""
 
 
@@ -61,7 +68,7 @@ def serve(folder: Path, port: int, dist: Path) -> None:
     registry = Registry(settings, {"fake": FakeProvider(
         "fake",
         chunks=[f"こんにちは、世界\n\n確認: [main.py](file://{main_py_uri}#L2) / [README](app/README.md#L1)"],
-    ), "reviewer": FakeProvider("reviewer", chunks=[REVIEW])})
+    ), "reviewer": FakeProvider("reviewer", chunks=[REVIEW]), "researcher": FakeProvider("researcher", chunks=[RESEARCH])})
     agents = {
         "opencode": OpenCodeAgent(settings, registry, executable=str(executable)),
         "agy": AgyAgent(settings, executable=agy_exec),
@@ -390,6 +397,24 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     button(page, "削除").click()
     expect(page.get_by_role("heading", name="作業をまとめて任せる").filter(visible=True)).to_be_visible()
     expect(page.get_by_role("complementary", name="これまでの実行").filter(visible=True).get_by_role("listitem")).to_have_count(0)
+
+    # Research: split, looked into at the same time, one report; nothing to permit
+    page.get_by_role("radio", name="分担して調査").filter(visible=True).click()
+    shown(page, "頼むこと").fill("このプロジェクトの構成を調べる")
+    shown(page, "分担とまとめをするモデル").select_option("researcher::m1")
+    shown(page, "調査するモデル").select_option("researcher::m1")
+    expect(page.get_by_role("radiogroup", name="エージェントの操作").filter(visible=True)).to_have_count(0)
+    page.screenshot(path=str(artifacts / "graph-research-new.png"))
+    button(page, "始める").click()
+    report = page.get_by_role("region", name="調査の報告").filter(visible=True)
+    expect(report).to_contain_text("入口は main.py です", timeout=15000)
+    button(page, "調査: 完了").click()
+    expect(record.get_by_role("button", name="Fake researcher", exact=False)).to_have_text([re.compile("1. 入口"), re.compile("2. テスト"), re.compile("3. 依存")])
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "graph-research.png"))
+    page.once("dialog", lambda dialog: dialog.accept())
+    button(page, "削除").click()
+    expect(page.get_by_role("heading", name="作業をまとめて任せる").filter(visible=True)).to_be_visible()
 
     # The same conversation at phone width, after a reload that first can't reach the server
     tab("hello.txt を作って").click()

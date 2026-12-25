@@ -508,3 +508,16 @@ def test_the_steps_to_try_come_from_the_nearest_tracked_file(tmp_path):
     assert project_context.verify_steps(root, ["api/x.py", "lib/y.py", "z.py"], settings) == [(skill, "ROOT")]
     assert project_context.verify_steps(root, ["../x.py"], settings) == [(skill, "ROOT")]
     assert project_context.verify_steps(tmp_path / "gone", ["x.py"], settings) == []
+
+
+def test_research_only_reads(make):
+    split = '{"angles": [{"title": "A", "question": "a.txt は何か"}]}'
+    with TestClient(make(split)) as client:
+        login(client)
+        run = start(client, "research", coder={"provider": "worker", "model": "m1"}, approval_mode="auto", use_worktree=True, verify_command="touch x")
+        done = status(client, run, "complete", "failed", "waiting_approval")
+        assert done["status"] == "complete" and done["state"]["report"], done["error"]
+        assert done["config"]["verify_command"] is None and done["config"]["use_worktree"] is False
+        [worker] = [turn for turn in turns(client, run) if turn["node_id"] == "research"]
+        assert {entry["outcome"] for entry in worker["decisions"]} == {"deny"}
+        assert sorted(item.name for item in (client.app.state.settings.omni_projects_dir / "app").iterdir()) == [".git", "a.txt"]

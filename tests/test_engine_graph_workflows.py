@@ -371,6 +371,55 @@ def test_a_pass_with_something_broken_is_none():
     assert parse_trial('{"verdict": "pass", "tried": "x", "issues": null}', ["run"], "")["verdict"] == "pass"
 
 
+class _Researchers(_FakeRuntime):
+    def __init__(self, *splits: str, broken: tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self.splits, self.broken = list(splits), broken
+
+    async def run_turn(self, **values) -> TurnOutcome:
+        node, part = values["metadata"]["node_id"], values["metadata"].get("part")
+        self.calls.append({"node": node, "part": part, "prompt": values["prompt"], "mode": values["mode"], "model": values["target"].model})
+        if node == "split":
+            return TurnOutcome(status="complete", text=self.splits.pop(0), usage={"inputTokens": 1})
+        if node == "synthesis":
+            return TurnOutcome(status="complete", text="# 報告", usage={"inputTokens": 1})
+        self.active_parallel += 1
+        self.peak_parallel = max(self.peak_parallel, self.active_parallel)
+        await asyncio.sleep(0.02)
+        self.active_parallel -= 1
+        if part in self.broken:
+            return TurnOutcome(status="error", error={"code": "x", "message": "上限です"})
+        return TurnOutcome(status="complete", text=f"{part} の要点", usage={"inputTokens": 1})
+
+
+ANGLES = json.dumps({"angles": [{"title": f"項目{n}", "question": f"問い{n}"} for n in range(1, 8)]})
+
+
+def _research(runtime):
+    store = MemoryCheckpointStore()
+    spec = build_preset_graph("research", runtime, max_parallel_ceiling=2)
+    store.save(WorkflowSnapshot(id="wf", kind="research", title="t", project="app", current_node=spec.entry, state={"project": "app"},
+                                config={"project": "app", "goal": "全体", "coder": {"provider": "f", "model": "worker"}, "planner": {"provider": "f", "model": "lead"}}))
+    return asyncio.run(StateGraphRunner(store).run(spec, "wf"))
+
+
+def test_research_is_split_done_in_parallel_and_put_together():
+    runtime = _Researchers("分けられません", ANGLES, broken=("2. 項目2",))
+    done = _research(runtime)
+    assert done.status == "complete" and done.state["report"] == "# 報告"
+    assert [call["node"] for call in runtime.calls] == ["split"] * 2 + ["research"] * 5 + ["synthesis"]  # five at most
+    assert runtime.peak_parallel == 2 and {call["mode"] for call in runtime.calls} == {"chat"}
+    assert [call["model"] for call in runtime.calls[1:4]] == ["lead", "worker", "worker"] and runtime.calls[-1]["model"] == "lead"
+    assert "1. 項目1 の要点" in runtime.calls[-1]["prompt"] and "# 調べられなかった項目（報告にも明記すること）\n- 項目2" in runtime.calls[-1]["prompt"]
+    assert done.usage["inputTokens"] == 7
+
+
+def test_research_without_a_split_or_any_result_fails():
+    assert _research(_Researchers("?", '{"angles": "x"}')).error["code"] == "split_unreadable"
+    failed = _research(_Researchers('{"angles": [{"title": "A"}]}', broken=("1. A",)))
+    assert failed.status == "failed" and "上限です" in failed.error["message"]
+
+
 def test_parallel_fanout_respects_concurrency_limit_and_detects_overlaps():
     store = MemoryCheckpointStore()
     runtime = _FakeRuntime()

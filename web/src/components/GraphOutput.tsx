@@ -1,6 +1,6 @@
 /** What the models of a graph step did: every turn with its edits, commands and decisions, and the checks after it. */
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, LoaderCircle, ShieldCheck, X } from 'lucide-react'
+import { Check, ChevronRight, LoaderCircle, ShieldCheck, Undo2, X } from 'lucide-react'
 import { api, errorText, type ChangeStage, type FileDiff, type InboxApproval, type ProjectChanges, type WorkflowCheck, type WorkflowEntry, type WorkflowTurn } from '../api'
 import type { Shell } from '../shell'
 import type { Notes } from '../diffNotes'
@@ -79,7 +79,7 @@ function CheckResult({ check }: { check: WorkflowCheck }) {
   </details>
 }
 
-function Turn({ turn, checks, open, name, shell, tabId }: { turn: WorkflowTurn; checks: WorkflowCheck[]; open: boolean; name: string; shell: Shell; tabId: string }) {
+function Turn({ turn, checks, open, name, onRestore, shell, tabId }: { onRestore?: (turn: WorkflowTurn, name: string) => void; turn: WorkflowTurn; checks: WorkflowCheck[]; open: boolean; name: string; shell: Shell; tabId: string }) {
   const [shown, setShown] = useState<boolean | null>(null)
   const live = turn.status === 'running'
   const model = modelName(shell, turn.provider, turn.model)
@@ -99,14 +99,16 @@ function Turn({ turn, checks, open, name, shell, tabId }: { turn: WorkflowTurn; 
       {turn.error && <p className="rounded-lg border border-danger/40 px-3 py-2 text-danger">{errorText[turn.error.code] ?? turn.error.message}{errorText[turn.error.code] && turn.error.message && <span className="block text-xs">{turn.error.message}</span>}</p>}
       {checks.map((check) => <CheckResult key={`${check.step_seq}-${check.attempt}`} check={check} />)}
       <Decisions turn={turn} />
+      {turn.checkpoint && onRestore && <button onClick={() => onRestore(turn, name)} className="flex items-center gap-1.5 self-start rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-raised"><Undo2 className="size-3.5" aria-hidden />作業コピーをこの前の状態に戻す</button>}
+      {turn.checkpoint_error && <p className="text-xs text-warn">この前の状態は保存できませんでした: {turn.checkpoint_error}</p>}
       {turn.usage && <p className="text-xs text-muted"><UsageLine usage={turn.usage} /></p>}
     </div>}
   </li>
 }
 
-export function NodeOutput({ node, entries, tasks, shell, tabId }: { node: string; entries: WorkflowEntry[]; tasks: string[]; shell: Shell; tabId: string }) {
+export function NodeOutput({ node, entries, tasks, onRestore, shell, tabId }: { onRestore?: (turn: WorkflowTurn, name: string) => void; node: string; entries: WorkflowEntry[]; tasks: string[]; shell: Shell; tabId: string }) {
   const turns = entries.filter((item): item is WorkflowTurn => item.type === 'turn' && item.node_id === node)
-    .sort((a, b) => (a.step_seq ?? 0) - (b.step_seq ?? 0) || (a.task ?? 0) - (b.task ?? 0) || a.started_at - b.started_at)
+    .sort((a, b) => (a.step_seq ?? 0) - (b.step_seq ?? 0) || (a.task ?? 0) - (b.task ?? 0) || (parseInt(a.part ?? '') || 0) - (parseInt(b.part ?? '') || 0) || a.started_at - b.started_at)
   if (!turns.length) return null
   const last = turns.at(-1)!
   return <ol aria-label="作業の記録" className="mt-2 space-y-2">{turns.map((turn, index) => {
@@ -116,7 +118,7 @@ export function NodeOutput({ node, entries, tasks, shell, tabId }: { node: strin
     const checks = entries.filter((item): item is WorkflowCheck => item.type === 'check' && item.step_seq === turn.step_seq && item.task === turn.task && item.attempt === turn.attempt)
     // The same step can run again after a restart: its check belongs to the last try
     const mine = same.some((item) => same.indexOf(item) > same.indexOf(turn) && item.step_seq === turn.step_seq && item.attempt === turn.attempt) ? [] : checks
-    return <Turn key={turn.id} turn={turn} checks={mine} name={name} open={turn.status === 'running' || (turn === last && index === turns.length - 1)} shell={shell} tabId={tabId} />
+    return <Turn key={turn.id} turn={turn} checks={mine} name={name} onRestore={onRestore} open={turn.status === 'running' || (turn === last && index === turns.length - 1)} shell={shell} tabId={tabId} />
   })}</ol>
 }
 

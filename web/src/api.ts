@@ -318,7 +318,10 @@ export type GateId = 'plan_gate' | 'finish_gate'
 export type AllowRule = { kind: string; prefix?: string; outside?: boolean; tool?: string }
 export type WorkflowPermissions = { approval_mode: ApprovalMode; auto_approve: GateId[]; allow_rules: AllowRule[] }
 export type WorkflowTurn = {
-  type: 'turn'; id: string; node_id: string; step_seq: number | null; attempt: number | null; task: number | null
+  type: 'turn'; id: string
+  /** Whether the working copy was saved before it, or why not */
+  checkpoint?: boolean; checkpoint_error?: string
+  node_id: string; step_seq: number | null; attempt: number | null; task: number | null
   /** The viewpoint, when several reviews work at the same time */
   part?: string | null
   project: string; provider: string; model: string; status: 'running' | 'complete' | 'error' | 'cancelled'
@@ -331,7 +334,7 @@ export type WorkflowCheck = {
   data: { ok: boolean; exit_code: number; timed_out: boolean; duration?: number; output?: string; error_excerpt?: string }
 }
 export type WorkflowEntry = WorkflowTurn | WorkflowCheck
-export type WorkflowKind = 'verify-fix' | 'plan-code-review' | 'parallel-fanout'
+export type WorkflowKind = 'verify-fix' | 'plan-code-review' | 'parallel-fanout' | 'research'
 export type WorkflowStatus = 'pending' | 'running' | 'waiting_approval' | 'paused' | 'complete' | 'failed' | 'cancelled' | 'interrupted'
 export type GraphNode = { id: string; label: string; role: 'ai' | 'human' | 'system'; description: string; loop: boolean }
 export type GraphEdge = { from: string; to: string; label: string }
@@ -344,6 +347,7 @@ export type WorkflowPreset = {
 export type Verdict = 'pass' | 'revise' | 'unclear'
 export type Evaluation = { verdict?: Verdict; summary?: string; issues?: unknown[]; unclear?: boolean; criteria?: { id: string; verdict: Verdict; evidence: string }[] }
 export type Trial = { verdict: Verdict; summary: string; reason: string; issues: string[]; commands: string[]; steps?: string[]; tried: { what: string; result: string; ok: boolean }[] }
+export type Restored = { id: string; at: number; label: string; undone: boolean; stale: boolean }
 export type WorkflowGate = {
   node_id: string; title: string; prompt: string; preview: string
   options: ('approve' | 'revise' | 'reject')[]
@@ -442,6 +446,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
+    cache: 'no-store', // Firefox answers from its cache while offline: an old state would look like the current one
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -654,6 +659,7 @@ export const api = {
   createWorkflow: (body: WorkflowCreateInput) => request<WorkflowRun>('POST', '/api/workflows', body),
   answerWorkflowGate: (id: string, decision: 'approve' | 'revise' | 'reject', comment = '') =>
     request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/gate`, { decision, comment }),
+  restoreCopy: (id: string, body: { project: string; checkpoint: string; label?: string }) => request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/restore`, body),
   workflowOutput: (id: string) => request<{ entries: WorkflowEntry[] }>('GET', `/api/workflows/${encodeURIComponent(id)}/output`),
   setWorkflowPermissions: (id: string, value: WorkflowPermissions) => request<WorkflowRun>('PUT', `/api/workflows/${encodeURIComponent(id)}/permissions`, value),
   answerWorkflowPermission: (id: string, requestId: string, outcome: 'allow' | 'allow_always' | 'deny', message?: string) =>

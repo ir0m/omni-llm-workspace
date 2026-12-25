@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, ChevronDown, FolderGit2, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2, X } from 'lucide-react'
 import {
   api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type Trial, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
-  type WorkflowRun, type WorkflowStep, type Worktree, type WorktreeResult,
+  type Restored, type WorkflowRun, type WorkflowStep, type WorkflowTurn, type Worktree, type WorktreeResult,
 } from '../api'
 import type { Shell } from '../shell'
 import { askToNotify } from '../notify'
@@ -88,7 +88,7 @@ export default function GraphView({ project, runId, width, visible, shell, tabId
 
   async function remove(targets: WorkflowRun[]) {
     const what = targets.length === 1 ? `「${targets[0].title}」` : `終わった ${targets.length} 件`
-    if (!window.confirm(`${what}の履歴と作業の記録を削除します。元に戻せません。変更されたファイルと作業コピーは残ります。`)) return
+    if (!window.confirm(`${what}の履歴と作業の記録を削除します。元に戻せません。変更されたファイルと作業コピーは残りますが、前の状態には戻せなくなります。`)) return
     setError(null)
     for (const target of targets) {
       try { await api.deleteWorkflow(target.id) } catch (caught) {
@@ -196,7 +196,9 @@ function NewRun({ project, presets, width, shell, onStarted }: {
 
   const preset = presets.find((item) => item.kind === kind)
   const gates = preset?.graph.nodes.filter((node) => node.role === 'human') ?? []
-  const coderChoice = coders.find((item) => item.key === coder) ?? coders[0]
+  // Research only reads, so any model that can chat will do
+  const workers = kind === 'research' ? reviewers : coders
+  const coderChoice = workers.find((item) => item.key === coder) ?? workers[0]
   // A review by another model finds more
   const reviewerChoice = reviewers.find((item) => item.key === reviewer) ?? reviewers.find((item) => item.executor.id !== coderChoice?.executor.id) ?? reviewers[0]
   // It runs commands, so it takes a model that can work in Code; another one than the author's looks with fresh eyes
@@ -205,8 +207,9 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     : coders.find((item) => item.key === verifier) ?? coders.find((item) => item.executor.id !== coderChoice?.executor.id) ?? coderChoice
   const useCopy = canCopy && (copy ?? !!preset?.default_worktree)
   const parallel = !!preset?.supports_tasks
+  const reading = kind === 'research'
   const work = tasks.map((task) => task.trim()).filter(Boolean)
-  const blocked = !coderChoice ? '「Code」に使える実行元がありません。設定でサブスクリプションか API を有効にしてください。'
+  const blocked = !coderChoice ? reading ? '使えるモデルがありません。設定でサブスクリプションか API を有効にしてください。' : '「Code」に使える実行元がありません。設定でサブスクリプションか API を有効にしてください。'
     : preset?.supports_evaluator && !reviewerChoice ? 'レビューに使えるモデルがありません。' : null
   const ready = !!preset && !blocked && (parallel ? work.length > 0 : !!goal.trim())
 
@@ -219,7 +222,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     setBusy(true)
     setError(null)
     try {
-      const verify = contract?.enabled ? command.trim() : ''
+      const verify = contract?.enabled && !reading ? command.trim() : ''
       const saved = contract?.contract
       // Kept for the next time, together: saving one must not lose the other
       const nextRubric = preset!.supports_evaluator ? rubric.trim() || null : saved?.rubric_path ?? null
@@ -247,7 +250,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     <h2 className="text-lg font-semibold">作業をまとめて任せる</h2>
 
     <h3 className={step}>1. 進め方</h3>
-    <div role="radiogroup" aria-label="進め方" className={`grid gap-2 ${width >= 640 ? 'grid-cols-3' : ''}`}>
+    <div role="radiogroup" aria-label="進め方" className={`grid gap-2 ${width >= 760 ? 'grid-cols-4' : width >= 420 ? 'grid-cols-2' : ''}`}>
       {presets.map((item) => <button key={item.kind} type="button" role="radio" aria-checked={item.kind === kind} onClick={() => setKind(item.kind)}
         className={`rounded-xl border p-3 text-left ${item.kind === kind ? 'border-accent bg-accent/5' : 'border-border hover:border-accent/60'}`}>
         <span className="block text-sm font-medium">{item.name}</span>
@@ -266,23 +269,25 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       {tasks.length < 20 && <button type="button" onClick={() => setTasks([...tasks, ''])} className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-sm text-muted hover:text-fg"><Plus className="size-4" aria-hidden />作業を足す</button>}
     </div> : <textarea aria-label="頼むこと" rows={4} value={goal} onChange={(event) => setGoal(event.target.value)} className={field} />}
 
-    <h3 className={step}>3. 使うモデルとチェック</h3>
+    <h3 className={step}>{reading ? '3. 使うモデル' : '3. 使うモデルとチェック'}</h3>
     <div className={`grid gap-3 ${width >= 640 ? 'grid-cols-2' : ''}`}>
-      {preset?.supports_evaluator && <label className="block text-xs text-muted">計画
-        <select aria-label="計画するモデル" value={plannerChoice?.key ?? ''} onChange={(event) => setPlanner(event.target.value)} className={`${field} mt-1 text-fg`}>
+      {(preset?.supports_evaluator || reading) && <label className="block text-xs text-muted">{reading ? '分担とまとめ' : '計画'}
+        <select aria-label={reading ? '分担とまとめをするモデル' : '計画するモデル'} value={plannerChoice?.key ?? ''} onChange={(event) => setPlanner(event.target.value)} className={`${field} mt-1 text-fg`}>
           {reviewers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
-      <label className="block text-xs text-muted">実装
-        <select aria-label="実装するモデル" value={coderChoice?.key ?? ''} onChange={(event) => setCoder(event.target.value)} className={`${field} mt-1 text-fg`}>
-          {!coders.length && <option value="">使えるモデルがありません</option>}{coders.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+      <label className="block text-xs text-muted">{reading ? '調査' : '実装'}
+        <select aria-label={reading ? '調査するモデル' : '実装するモデル'} value={coderChoice?.key ?? ''} onChange={(event) => setCoder(event.target.value)} className={`${field} mt-1 text-fg`}>
+          {!workers.length && <option value="">使えるモデルがありません</option>}{workers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
       {preset?.supports_evaluator && <label className="block text-xs text-muted">実地確認
         <select aria-label="実地確認するモデル" value={verifierChoice?.key ?? ''} disabled={!canTry} onChange={(event) => setVerifier(event.target.value)} className={`${field} mt-1 text-fg disabled:opacity-50`}>
           <option value="">{canTry ? '使わない' : '使えません（コマンドの実行が許可されていません）'}</option>{coders.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
       {preset?.supports_evaluator && <label className="block text-xs text-muted">レビュー
         <select aria-label="レビューするモデル" value={reviewerChoice?.key ?? ''} onChange={(event) => setReviewer(event.target.value)} className={`${field} mt-1 text-fg`}>
           {reviewers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
-      <label className="block text-xs text-muted">チェックに使うコマンド
-        <input aria-label="チェックに使うコマンド" value={command} disabled={!contract?.enabled} onChange={(event) => setCommand(event.target.value)} placeholder="npm test" className={`${field} mt-1 font-mono text-[13px] text-fg disabled:opacity-50`} /></label>
+      {!reading && <label className="block text-xs text-muted">チェックに使うコマンド
+        <input aria-label="チェックに使うコマンド" value={command} disabled={!contract?.enabled} onChange={(event) => setCommand(event.target.value)} placeholder="npm test" className={`${field} mt-1 font-mono text-[13px] text-fg disabled:opacity-50`} /></label>}
     </div>
+    {reading && <p className="mt-1.5 text-xs text-muted">読み取りだけで進みます。調査は3〜5件に分かれ、その分だけモデルを使います。</p>}
+    {!reading && <>
     {contract && !contract.enabled && <p className="mt-1.5 text-xs text-warn">コマンドの実行が許可されていないため、自動チェックなしで進みます（設定の「対話型端末」と .env の OMNI_ALLOW_TERMINAL=true が必要です）。</p>}
     {contract?.enabled && !command.trim() && <p className="mt-1.5 text-xs text-warn">コマンドが空だと、自動チェックなしで1回だけ実装します。</p>}
     <h3 className={step}>4. 権限と承認</h3>
@@ -306,6 +311,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
         </>}
       </div>
     </details>
+    </>}
     {parallel && !useCopy && work.length > 1 && <p className="mt-2 text-xs text-warn">作業コピーを使わないと、同じフォルダを同時に変更します。</p>}
     {(error || blocked) && <p role="alert" className="mt-3 text-sm text-danger">{error ?? blocked}</p>}
     <button type="submit" disabled={!ready || busy} className="mt-5 flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-accent-fg disabled:opacity-40">
@@ -382,6 +388,11 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       setBusy(false)
     }
   }
+  const restore = (project: string, checkpoint: string, label: string) => void act(() => api.restoreCopy(run.id, { project, checkpoint, label }), '戻せませんでした')
+  function turnBack(turn: WorkflowTurn, name: string) {
+    const label = `${preset?.graph.nodes.find((item) => item.id === turn.node_id)?.label ?? '作業'}${name === '作業' ? '' : ` ${name}`}`
+    if (window.confirm(`作業コピーのファイルとコミットを「${label}」の前の状態に戻します。今の状態は保存され、あとで取り消せます。`)) restore(turn.project, turn.id, label)
+  }
   const gate = run.status === 'waiting_approval' ? run.pending_gate : null
   // Lines are commented on where the work can still go back to its author
   const notes: Notes | undefined = gate?.node_id === 'finish_gate' && gate.options.includes('revise') ? { list: draft.notes, save: draft.save, remove: draft.remove } : undefined
@@ -412,7 +423,10 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
   const check = typeof run.config.verify_command === 'string' ? run.config.verify_command : null
   const target = (key: string) => run.config[key] as { provider: string; model: string } | null | undefined
   const reviewed = run.kind === 'plan-code-review'
-  const models = ([[reviewed && '計画', target('planner') ?? target('coder')], ['実装', target('coder')], [reviewed && '実地確認', target('verifier')], [reviewed && 'レビュー', target('evaluator') ?? target('coder')]] as const)
+  const reading = run.kind === 'research'
+  const report = typeof run.state.report === 'string' ? run.state.report : ''
+  const restored = Object.entries((run.state.restored ?? {}) as Record<string, Restored>)
+  const models = ([[reviewed ? '計画' : reading && '分担とまとめ', target('planner') ?? target('coder')], [reading ? '調査' : '実装', target('coder')], [reviewed && '実地確認', target('verifier')], [reviewed && 'レビュー', target('evaluator') ?? target('coder')]] as const)
     .flatMap(([label, value]) => label && value ? [`${label}: ${modelName(shell, value.provider, value.model)}`] : [])
   const place = copies.length ? copies.join('、') : run.config.use_worktree ? '作業コピー' : run.project
   const checking = attempt?.node === run.current_node && attempt.text.includes('チェック中')
@@ -427,13 +441,13 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
         className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted hover:text-danger disabled:opacity-50"><Square className="size-4" aria-hidden />停止</button>}
       {!working(run) && <button disabled={busy} onClick={onDelete} className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted hover:text-danger disabled:opacity-50"><Trash2 className="size-4" aria-hidden />削除</button>}
     </div>
-    <div className="mt-2 rounded-xl border border-border text-sm">
+    {!reading && <div className="mt-2 rounded-xl border border-border text-sm">
       <div className="flex items-center gap-2 px-3 py-2"><ShieldCheck className="size-4 shrink-0 text-muted" aria-hidden /><span className="min-w-0 flex-1 text-xs">{permissionSummary(permissions, gates)}</span>
         {!ended && <button onClick={() => setPermitting(!permitting)} aria-expanded={permitting} className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs hover:bg-raised">{permitting ? '閉じる' : '権限を変更'}</button>}</div>
       {permitting && !ended && <div className="border-t border-border p-3"><GraphPermissions value={permissions} gates={gates} fanout={run.kind === 'parallel-fanout'} config={shell.config} width={width - 26} busy={busy} check={check}
         onChange={(value) => { setChosen(value); void act(() => api.setWorkflowPermissions(run.id, value), '権限を変更できませんでした').finally(() => setChosen(null)) }} /></div>}
-    </div>
-    <p aria-label="使うものと場所" className="mt-2 break-words px-1 text-xs text-muted">{[...models, `チェック: ${check ?? 'なし'}`, `場所: ${place}`].join(' · ')}</p>
+    </div>}
+    <p aria-label="使うものと場所" className="mt-2 break-words px-1 text-xs text-muted">{[...models, ...(reading ? ['読み取りだけ'] : [`チェック: ${check ?? 'なし'}`]), `場所: ${place}`].join(' · ')}</p>
     {(tasks.length > 0 || goal !== run.title) && <details className="mt-2 text-sm"><summary className="cursor-pointer text-muted">頼んだこと</summary>
       {tasks.length ? <ol className="mt-1 list-decimal space-y-1 pl-6">{tasks.map((task, index) => <li key={index} className="whitespace-pre-wrap">{task}</li>)}</ol> : <p className="mt-1 whitespace-pre-wrap">{goal}</p>}</details>}
     {broken && working(run) && <p role="status" className="mt-2 text-xs text-warn">接続が切れました。再接続しています…</p>}
@@ -471,7 +485,15 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       </div>
     </section>}
 
-    {copies.length > 0 && !working(run) && <Copies project={run.project} only={copies} notes={notes} shell={shell} tabId={tabId} visible={visible} />}
+    {report && <section aria-label="調査の報告" className="mt-4 rounded-xl border border-border p-4 text-sm">
+      <div className="markdown"><Markdown text={report} project={run.project} projects={shell.projects} onOpenFile={(target) => shell.openFile(target, tabId)} /></div></section>}
+
+    {!working(run) && restored.map(([name, item]) => <div key={name} role="status" className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-warn/60 bg-warn/5 px-3 py-2 text-sm">
+      <p className="min-w-0 flex-1 basis-64 break-words">{item.undone ? `「${item.label}」の前に戻した操作を取り消しました。` : `作業コピーを「${item.label}」の前の状態に戻しました。`}
+        {item.stale && <span className="block text-xs text-muted">これまでの確認結果は、今の内容と合いません。</span>}<span className="block break-all text-xs text-muted">{name}</span></p>
+      <button disabled={busy} onClick={() => restore(name, item.id, item.label)} className="shrink-0 rounded-lg border border-border bg-bg px-2.5 py-1.5 text-xs hover:bg-raised disabled:opacity-50">{item.undone ? 'もう一度戻す' : '取り消す'}</button></div>)}
+
+    {copies.length > 0 && !working(run) && <Copies key={restored.map(([, item]) => item.id).join()} project={run.project} only={copies} notes={notes} shell={shell} tabId={tabId} visible={visible} />}
     {!copies.length && !working(run) && gate?.node_id !== 'plan_gate' && run.steps.some((item) => item.node_id === 'coder' || item.node_id === 'coder_verify' || item.node_id === 'fanout')
       && <FolderChanges project={run.project} version={`${run.id}:${run.step_seq}:${run.status}`} notes={notes} shell={shell} tabId={tabId} />}
 
@@ -480,7 +502,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       {!steps.length && <p className="mt-2 text-sm text-muted">まだ実行していません。</p>}
       {steps.map((step, index) => <Step key={step.idempotency_key} step={step} recorded={!!recorded} number={steps.length > 1 ? index + 1 : null} run={run} shell={shell} tabId={tabId} />)}
       {unread && !entries && <p className="mt-2 text-sm text-danger">作業の記録を読み込めませんでした。</p>}
-      {entries && <NodeOutput node={node.id} entries={entries} tasks={tasks} shell={shell} tabId={tabId} />}
+      {entries && <NodeOutput node={node.id} entries={entries} tasks={tasks} onRestore={working(run) || busy ? undefined : turnBack} shell={shell} tabId={tabId} />}
       {entries && !recorded && node.role === 'ai' && steps.some((step) => step.finished_at) && <p className="mt-2 text-xs text-muted">この実行には、作業の記録が残っていません。</p>}
     </section>}
   </article>
@@ -497,6 +519,7 @@ function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowSte
   const patch = (step.result?.state_patch ?? {}) as Record<string, unknown>
   const loop = recorded ? undefined : (patch.coder_result ?? patch.verify_loop) as LoopResult | undefined
   const review = patch.evaluation as Evaluation | undefined
+  const findings = patch.findings as { title: string; ok: boolean; error: string }[] | undefined
   const parts = patch.fanout_results as { index: number; task: string; ok: boolean; summary?: string; changed_files?: string[] }[] | undefined
   const trial = patch.trial as Trial | undefined
   if (recorded && patch.plan) return null
@@ -523,6 +546,7 @@ function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowSte
         <p className="flex gap-2"><span className="min-w-0 flex-1">{CRITERIA[item.id] ?? item.id}</span><span className={`shrink-0 ${VERDICT[item.verdict].tone}`}>{VERDICT[item.verdict].text}</span></p>
         {item.evidence && <p className="whitespace-pre-wrap break-words text-xs text-muted">{item.evidence}</p>}</li>)}</ul>}
       {!!review.issues?.length && <ul className="mt-1 list-disc pl-5">{review.issues.map((issue, index) => <li key={index}>{typeof issue === 'string' ? issue : Object.values(issue as object).filter((value) => typeof value === 'string').join(' — ')}</li>)}</ul>}</>}
+    {findings?.some((item) => !item.ok) && <ul className="mt-1 list-disc pl-5 text-danger">{findings.filter((item) => !item.ok).map((item) => <li key={item.title}>{item.title}: {item.error}</li>)}</ul>}
     {parts?.map((part) => <div key={part.index} className="mt-2 border-t border-border pt-2"><p><span className={part.ok ? 'text-ok' : 'text-danger'}>{part.ok ? '完了' : '失敗'}</span> {part.task}</p>
       {part.summary && <p className="whitespace-pre-wrap text-xs text-muted">{part.summary}</p>}
       {!!part.changed_files?.length && <p className="break-all text-xs text-muted">変更: {part.changed_files.join('、')}</p>}</div>)}

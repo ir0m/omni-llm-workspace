@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import blocks, project_context, shared_log, workflow_output
+from . import blocks, checkpoints, project_context, shared_log, workflow_output
 from .agents import policy
 from .agents.base import Decision, PermissionRequest, Turn
 from .agents.opencode import FREE, PROVIDER_IDS
@@ -291,6 +291,8 @@ class AppWorkflowRuntime:
              "task": metadata.get("task"), "part": metadata.get("part"), "project": project, "provider": target.provider, "model": target.model},
             prompt,
         )
+        if works and workflow_id:
+            await self._checkpoint(cwd, workflow_id, live, project)
         content = live.blocks
         proposals: list[str] = []
         refused: set[str] = set()  # tool calls that never ran
@@ -438,6 +440,20 @@ class AppWorkflowRuntime:
             web_search=False,
         )
         return await recorded(provider.stream(request, None))
+
+    async def _checkpoint(self, cwd: Any, workflow_id: str, live: LiveTurn, project: str) -> None:
+        """Keeps what a copy holds before a turn that may change it. The turn goes on without one, too."""
+        def save() -> bool:
+            with self.state.sessions() as session:
+                if session.get(AppSetting, WORKTREE_PREFIX + project) is None:
+                    return False  # the user's own folder is not ours to turn back
+            checkpoints.save(cwd, workflow_id, live.id, project, self.state.settings)
+            return True
+
+        try:
+            live.meta["checkpoint"] = await asyncio.to_thread(save)
+        except checkpoints.CheckpointError as exc:
+            live.meta["checkpoint_error"] = str(exc)
 
     async def verify(
         self,
@@ -606,6 +622,7 @@ class WorkflowManager:
         self.turns: dict[str, dict[str, LiveTurn]] = {}
         self.pending: dict[str, PendingAsk] = {}
         self.configs: dict[str, dict[str, Any]] = {}  # of running workflows, as the user last set them
+        self.restoring: set[str] = set()  # their copies are being turned back
         self.closing = False
 
     def emit(self, workflow_id: str, name: str, data: dict[str, Any]) -> None:
@@ -747,7 +764,7 @@ class WorkflowManager:
         if snap is None:
             raise KeyError(workflow_id)
         active = self.tasks.get(workflow_id)
-        if active is not None and not active.done():
+        if workflow_id in self.restoring or (active is not None and not active.done()):
             raise RuntimeError("workflow_already_running")
         if snap.status not in ("waiting_approval", "interrupted", "paused", "pending"):
             raise ValueError(f"再開できない状態です: {snap.status}")
@@ -776,6 +793,23 @@ class WorkflowManager:
             return True
         return False
 
+    def restored(self, workflow_id: str, project: str, checkpoint: str, undo: str, label: str) -> WorkflowSnapshot:
+        """Remembers that a copy was turned back: what was checked before says nothing about it any more."""
+        snap = self.get(workflow_id)
+        if snap is None:
+            raise KeyError(workflow_id)
+        all_ = dict(snap.state.get("restored") or {})
+        before = all_.get(project) or {}
+        stale = bool(before.get("stale"))
+        if checkpoint == before.get("id"):  # takes the last step back, or does it again
+            all_[project] = {"id": undo, "at": now_ms(), "label": before.get("label", ""), "undone": not before.get("undone"),
+                             "stale": bool(before.get("stale_before")), "stale_before": stale}
+        else:
+            all_[project] = {"id": undo, "at": now_ms(), "label": label, "undone": False, "stale": True, "stale_before": stale}
+        snap.state["restored"] = all_
+        self.store().save(snap)
+        return self.get(workflow_id) or snap
+
     def active(self, workflow_id: str) -> bool:
         task = self.tasks.get(workflow_id)
         return task is not None and not task.done()
@@ -790,13 +824,18 @@ class WorkflowManager:
 
     def delete(self, workflow_id: str) -> None:
         """The run, its steps and its record. Changed files, copies and commits stay."""
-        if self.active(workflow_id):
+        if self.active(workflow_id) or workflow_id in self.restoring:
             raise RuntimeError("workflow_already_running")
         with self.state.sessions.begin() as session:
             row = session.get(WorkflowRun, workflow_id)
             if row is None:
                 raise KeyError(workflow_id)
+            project = row.project
             session.delete(row)
+        try:
+            checkpoints.forget(project_path(self.state.settings.omni_projects_dir, project).resolve(), workflow_id)
+        except (checkpoints.CheckpointError, ValueError, OSError):
+            log.info("no checkpoints to remove for workflow %s", workflow_id)  # not a Git project, or it is gone
         workflow_output.delete(self.state.settings.omni_data_dir, workflow_id)
         self.tasks.pop(workflow_id, None)
         self.streams.pop(workflow_id, None)
