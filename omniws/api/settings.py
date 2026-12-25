@@ -64,6 +64,35 @@ def put_permissions(body: dict[str, Any], request: Request, session: Session = D
     return app_settings.permissions(state.settings, state.env_settings, clean)
 
 
+# --- Automatic routing and costs ---------------------------------------------------------------------------
+
+@router.get("/routing")
+def get_routing(request: Request, session: Session = Depends(db)):
+    state = request.app.state
+    return app_settings.routing(state.settings, state.env_settings, app_settings.read(session, app_settings.ROUTING, {}))
+
+
+@router.put("/routing")
+def put_routing(body: dict[str, Any], request: Request, session: Session = Depends(db)):
+    """Merges the changes; null puts a field back to its default or the `.env` value."""
+    state = request.app.state
+    merged = {**app_settings.read(session, app_settings.ROUTING, {}), **body}
+    try:
+        app_settings.check_routing(state.env_settings, body)  # what is new has to be right
+        clean = {}
+        for field, value in merged.items():
+            try:
+                clean.update(app_settings.check_routing(state.env_settings, {field: value}))
+            except app_settings.SettingError:
+                continue  # saved before .env became stricter: .env applies
+    except app_settings.SettingError as exc:
+        raise failure(400, "invalid_routing", exc.message) from exc
+    app_settings.write(session, app_settings.ROUTING, clean)
+    session.commit()
+    app_settings.apply_routing(state.settings, state.env_settings, clean)
+    return app_settings.routing(state.settings, state.env_settings, clean)
+
+
 # --- Accounts and CLIs ------------------------------------------------------------------------------------
 
 async def codex_account(codex, refresh: bool) -> dict[str, Any]:

@@ -78,9 +78,13 @@ class OpenAIResponsesProvider(OpenAICompatProvider):
                             else:
                                 request.replay_messages = [*request.messages, turn]
                             usage = result.get("usage") or {}
-                            yield usage_update(input_tokens=usage.get("input_tokens", 0), output_tokens=usage.get("output_tokens", 0),
+                            prompt, written = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+                            cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+                            answered_by = result.get("model")
+                            yield usage_update(input_tokens=prompt, output_tokens=written,
                                 reasoning_tokens=(usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0),
-                                cache_read_tokens=(usage.get("input_tokens_details") or {}).get("cached_tokens", 0))
+                                cache_read_tokens=cached, resolved_model=answered_by, cost_estimated=True,
+                                cost_usd=self.estimate(answered_by, request.model, model, prompt=prompt, output=written, cached=cached))
             except httpx.HTTPError as exc:
                 raise ProviderError("network", "OpenAI に接続できません") from exc
         if not completed:

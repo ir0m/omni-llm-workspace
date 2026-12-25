@@ -15,6 +15,7 @@ from omniws.engine.harness import (
     RunBudget,
     VerifyContract,
     VerifyResult,
+    add_usage,
     git_state_hash,
     run_verify,
     suggest_verify_contract,
@@ -90,6 +91,22 @@ def test_budget_tracker_consecutive_tool_errors_and_tokens():
         usage_update(input_tokens=30, output_tokens=21), {"inputTokens": 30, "outputTokens": 21}, now=102.0
     )
     assert tok_violation is not None and tok_violation.reason == "max_tokens"
+
+
+def test_costs_are_added_up_and_limited():
+    total: dict = {}
+    for usage in ({"inputTokens": 5, "costUsd": 0.25, "contextWindow": 1000, "resolvedModel": "m"}, {"outputTokens": 2, "costUsd": 0.5, "costEstimated": True}, None, {}):
+        add_usage(total, usage)
+    assert total == {"inputTokens": 5, "outputTokens": 2, "costUsd": 0.75, "costEstimated": True}
+    clamped = RunBudget(max_cost_usd=3).effective(global_max_cost_usd=0.5)
+    assert clamped.max_cost_usd == 0.5 and clamped.active() and RunBudget.from_dict(clamped.to_dict()) == clamped
+    assert RunBudget(max_cost_usd=0.2).effective(global_max_cost_usd=0.5).max_cost_usd == 0.2
+    assert not RunBudget(max_cost_usd=0).effective().active()
+    tracker = BudgetTracker(clamped)
+    assert tracker.observe_update(usage_update(), {"costUsd": 0.5}) is None
+    violation = tracker.observe_update(usage_update(), {"costUsd": 0.51})
+    assert violation is not None and violation.reason == "max_cost_usd" and "$0.5" in violation.message
+    assert tracker.check_cost(0.5, starting=True) is not None and tracker.check_cost(0.49, starting=True) is None
 
 
 def test_git_state_hash_tracks_changes_and_ignores_gitignored(tmp_path):
@@ -205,6 +222,16 @@ def test_run_manager_enforces_token_time_and_tool_error_budgets():
         assert saved[-1][0] == "error"
         assert saved[-1][3]["code"] == "budget_exceeded"
         assert saved[-1][3]["reason"] == "max_consecutive_tool_errors"
+
+        # 4. Cost exceeded between two tool rounds
+        async def costly_stream(_run):
+            yield usage_update(input_tokens=1, cost_usd=0.3)
+            yield message_chunk("never")
+
+        r4 = manager.start("c4", "m4", costly_stream, save, budget=RunBudget(max_cost_usd=0.2))
+        await r4.task
+        assert saved[-1][0] == "error" and saved[-1][1] == [] and saved[-1][2]["costUsd"] == 0.3
+        assert saved[-1][3]["reason"] == "max_cost_usd"
 
     asyncio.run(scenario())
 

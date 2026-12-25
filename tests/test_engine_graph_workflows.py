@@ -6,6 +6,7 @@ import asyncio
 import json
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from omniws.engine.loop import TurnOutcome
 from omniws.engine.presets import CRITERIA, PRESET_CATALOG, ModelTarget, build_preset_graph, merge_reviews, parse_evaluator_verdict, parse_trial, verdict_text
 from omniws.main import create_app
 from omniws.models import WorkflowRun
-from omniws.workflows import AppWorkflowRuntime
+from omniws.workflows import AppWorkflowRuntime, SqlCheckpointStore
 from omniws.providers.registry import Registry
 
 from .conftest import PASSWORD, FakeProvider, make_settings
@@ -418,6 +419,36 @@ def test_research_without_a_split_or_any_result_fails():
     assert _research(_Researchers("?", '{"angles": "x"}')).error["code"] == "split_unreadable"
     failed = _research(_Researchers('{"angles": [{"title": "A"}]}', broken=("1. A",)))
     assert failed.status == "failed" and "上限です" in failed.error["message"]
+
+
+class _Priced(_FakeRuntime):
+    """Every turn costs 0.125 and says which model did it."""
+
+    async def run_turn(self, **values) -> TurnOutcome:
+        outcome = await super().run_turn(**values)
+        about = values["metadata"]
+        self.calls[-1].update(exclude=about.get("exclude_models"), escalate=about.get("escalate"))
+        written = sum(1 for call in self.calls if call["node"] == "coder")
+        return replace(outcome, usage={**outcome.usage, "costUsd": 0.125, "costEstimated": True, "contextWindow": 1000,
+                                       "resolvedProvider": "x", "resolvedModel": f"model-{written}"})
+
+
+def test_costs_add_up_and_the_checks_know_who_wrote_the_work():
+    runtime = _Priced()
+    done = _review_run(runtime, evaluator={"provider": "router", "model": "balanced"})
+    calls = {node: [call for call in runtime.calls if call["node"] == node] for node in ("planner", "coder", "evaluator")}
+    assert done.status == "complete" and [len(items) for items in calls.values()] == [1, 2, 2]
+    assert done.usage["costUsd"] == 0.625 and done.usage["costEstimated"] is True and "contextWindow" not in done.usage
+    assert [call["escalate"] for call in calls["coder"]] == [False, True]  # the review sent it back
+    assert calls["evaluator"][0]["exclude"] == [{"provider": "x", "model": "model-1"}]
+    assert calls["evaluator"][1]["exclude"] == [{"provider": "x", "model": "model-1"}, {"provider": "x", "model": "model-2"}]
+
+
+def test_costs_survive_the_database(tmp_path):
+    with TestClient(create_app(make_settings(tmp_path), web_dist=Path("/nonexistent"), agents={})) as client:
+        store = SqlCheckpointStore(client.app.state.sessions)
+        store.create(WorkflowSnapshot(id="wf", kind="research", title="t", project="p", usage={"inputTokens": 3, "costUsd": 0.0125, "costEstimated": True}))
+        assert store.load("wf").usage == {"inputTokens": 3, "costUsd": 0.0125, "costEstimated": True}
 
 
 def test_parallel_fanout_respects_concurrency_limit_and_detects_overlaps():

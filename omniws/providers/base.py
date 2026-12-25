@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
 from ..events import Update
+from ..pricing import Price
 
 
 @dataclass(frozen=True)
@@ -21,12 +22,23 @@ class ModelInfo:
     vision: bool | None = None
     reasoning: bool | None = None
     efforts: tuple[str, ...] = ()
+    price: Price | None = None
+    tools: bool | None = None
+    dynamic: bool = False  # a router of the service itself: which model answers, and its price, is open
     extra: dict[str, Any] = field(default_factory=dict, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["efforts"] = list(self.efforts)
         data.pop("extra")
+        data.pop("tools")
+        # Only where there is something to say
+        if self.price is None:
+            data.pop("price")
+        else:
+            data["price"] = self.price.to_dict()
+        if not self.dynamic:
+            data.pop("dynamic")
         return data
 
 
@@ -49,6 +61,8 @@ class ChatRequest:
     web_search: bool = False
     # Where attachment references in `messages` are read from (OMNI_DATA_DIR); None leaves a note instead
     data_dir: Path | None = None
+    # Models of the same service to go on with when this one is not available (OpenRouter)
+    fallback_models: list[str] = field(default_factory=list)
 
 
 class ProviderError(Exception):

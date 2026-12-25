@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { api, type ConversationDetail, type Target } from '../api'
+import { costText } from './MessageView'
 
 export default function ContextPanel({ detail, target, onChanged, onError }: {
   detail: ConversationDetail; target: Target | null; onChanged: () => void; onError: (error: unknown) => void
@@ -31,7 +32,7 @@ export default function ContextPanel({ detail, target, onChanged, onError }: {
     </div>
     {notice && <p role="status" className="mt-2">{notice}</p>}
     {detail.context && <>
-      <p className="mt-2 text-muted">発言#{detail.context.through_seq}まで · {detail.context.source_chars.toLocaleString()}文字 → {detail.context.text.length.toLocaleString()}文字 · 要約の入力{detail.context.usage.inputTokens.toLocaleString()} / 出力{detail.context.usage.outputTokens.toLocaleString()}トークン</p>
+      <p className="mt-2 text-muted">発言#{detail.context.through_seq}まで · {detail.context.source_chars.toLocaleString()}文字 → {detail.context.text.length.toLocaleString()}文字 · 要約の入力{detail.context.usage.inputTokens.toLocaleString()} / 出力{detail.context.usage.outputTokens.toLocaleString()}トークン{detail.context.usage.costUsd !== undefined && ` · ${costText(detail.context.usage)}`}{detail.context.model && ` · ${detail.context.model}`}</p>
       <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">{detail.context.text}</pre>
     </>}
   </details>

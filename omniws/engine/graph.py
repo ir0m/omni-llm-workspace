@@ -9,23 +9,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .harness import add_usage
+
 END = "__end__"
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled"})
 
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
-
-
-def _merge_usage(total: dict[str, int] | None, delta: dict[str, Any] | None) -> dict[str, int]:
-    merged = {k: int(v) for k, v in (total or {}).items() if isinstance(v, (int, float))}
-    if not delta:
-        return merged
-    for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"):
-        raw = delta.get(key)
-        if isinstance(raw, (int, float)) and raw > 0:
-            merged[key] = merged.get(key, 0) + int(raw)
-    return merged
 
 
 @dataclass(frozen=True)
@@ -108,7 +99,7 @@ class WorkflowSnapshot:
     state: dict[str, Any] = field(default_factory=dict)
     config: dict[str, Any] = field(default_factory=dict)
     pending_gate: dict[str, Any] | None = None
-    usage: dict[str, int] = field(default_factory=dict)
+    usage: dict[str, Any] = field(default_factory=dict)
     error: dict[str, Any] | None = None
     conversation_id: str | None = None
     created_at: int = field(default_factory=_now_ms)
@@ -341,7 +332,7 @@ class StateGraphRunner:
 
                 result = await node.fn(ctx)
                 finished_at = _now_ms()
-                snap.usage = _merge_usage(snap.usage, result.usage)
+                snap.usage = add_usage(dict(snap.usage), result.usage)
 
                 if result.status == "wait_human":
                     gate_dict = result.gate.to_dict() if result.gate else {

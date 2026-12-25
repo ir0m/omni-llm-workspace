@@ -8,7 +8,8 @@ from typing import Any
 import anthropic
 
 from ..attachments import expand
-from ..events import Update, message_chunk, thought_chunk, usage_update
+from ..events import Update, add_cost, message_chunk, thought_chunk, usage_update
+from ..pricing import cost, lookup
 from .base import ChatRequest, ModelInfo, ProviderError
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
@@ -54,7 +55,8 @@ def model_info(model: Any) -> ModelInfo:
         thinking_modes = [name for name in ("adaptive", "enabled") if supported(getattr(types, name, None))]
     return ModelInfo(id=model.id, name=getattr(model, "display_name", None) or model.id,
                      context_window=getattr(model, "max_input_tokens", None), max_output=getattr(model, "max_tokens", None),
-                     vision=vision, reasoning=reasoning, efforts=efforts, extra={"thinking_modes": thinking_modes})
+                     vision=vision, reasoning=reasoning, efforts=efforts, price=lookup("anthropic", model.id),
+                     extra={"thinking_modes": thinking_modes})
 
 
 def request_options(request: ChatRequest, model: ModelInfo | None) -> dict[str, Any]:
@@ -167,10 +169,12 @@ class AnthropicProvider:
             raise provider_error(exc) from exc
 
     async def stream(self, request: ChatRequest, model: ModelInfo | None = None) -> AsyncIterator[Update]:
+        spent = 0.0  # by the requests before a pause
         for _ in range(PAUSE_LIMIT + 1):
             final = None
             async for update in self._stream_once(request, model):
                 if isinstance(update, dict):
+                    spent = add_cost(update, spent)
                     yield update
                 else:
                     final = update
@@ -212,9 +216,13 @@ class AnthropicProvider:
         if final.stop_reason == "end_turn":
             request.replay_messages = [*request.messages, {"role": "assistant", "content": [turn_block(b) for b in final.content]}]
         usage = final.usage
+        answered_by = getattr(final, "model", None)  # another one after a server-side fallback
+        read, write = getattr(usage, "cache_read_input_tokens", None) or 0, getattr(usage, "cache_creation_input_tokens", None) or 0
+        price = lookup(self.id, answered_by or request.model)
         yield usage_update(input_tokens=usage.input_tokens or 0, output_tokens=usage.output_tokens or 0,
-                           cache_read_tokens=getattr(usage, "cache_read_input_tokens", None) or 0,
-                           cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None) or 0,
+                           cache_read_tokens=read, cache_write_tokens=write, resolved_model=answered_by, cost_estimated=True,
+                           # Here the input tokens leave out what a cache served or took
+                           cost_usd=cost(price, uncached=usage.input_tokens or 0, output=usage.output_tokens or 0, cache_read=read, cache_write=write),
                            context_window=model.context_window if model else None,
                            stop_reason=final.stop_reason)
         yield final

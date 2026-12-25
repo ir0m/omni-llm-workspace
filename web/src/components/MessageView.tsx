@@ -17,12 +17,28 @@ function formatTokens(value: number): string {
   return value >= 10_000 ? `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}k` : value.toLocaleString()
 }
 
-export function UsageLine({ usage }: { usage: Usage }) {
+/** US dollars; an estimate by the price list is marked as one. */
+export function costText(usage: { costUsd?: number; costEstimated?: boolean }): string {
+  if (usage.costUsd === undefined) return ''
+  return `${usage.costEstimated ? '約' : ''}$${usage.costUsd > 0 && usage.costUsd < 0.0001 ? usage.costUsd.toFixed(6) : usage.costUsd.toFixed(4)}`
+}
+
+/** A model's name without the vendor, the date or a variant, to tell whether two names mean the same one. */
+const plainName = (model: string) => model.toLowerCase().replace(/^.*\//, '').replace(/:.*$/, '').replace(/-(\d{4}-\d{2}-\d{2}|\d{8})$/, '').replaceAll('.', '-')
+
+/** Why the automatic routing took this model. */
+export function RouteReason({ usage }: { usage: Usage | null | undefined }) {
+  return usage?.routeReason ? <p aria-label="ルーティングの理由" className="break-words text-xs text-muted">自動ルーティング: {usage.routeReason}</p> : null
+}
+
+export function UsageLine({ usage, model }: { usage: Usage; model?: string | null }) {
   const [open, setOpen] = useState(false)
-  const parts = [`入力 ${formatTokens(usage.inputTokens ?? 0)}`, `出力 ${formatTokens(usage.outputTokens ?? 0)}`]
+  const counted = usage.inputTokens !== undefined || usage.outputTokens !== undefined || usage.costUsd !== undefined || usage.contextWindow !== undefined
+  const parts = !counted ? [] : [`入力 ${formatTokens(usage.inputTokens ?? 0)}`, `出力 ${formatTokens(usage.outputTokens ?? 0)}`]
   if (usage.cacheReadTokens) parts.push(`キャッシュ ${formatTokens(usage.cacheReadTokens)}`)
   if (usage.reasoningTokens) parts.push(`推論 ${formatTokens(usage.reasoningTokens)}`)
-  if (usage.costUsd !== undefined) parts.push(`$${usage.costUsd.toFixed(4)}`)
+  if (usage.costUsd !== undefined) parts.push(costText(usage))
+  if (model && usage.resolvedModel && plainName(usage.resolvedModel) !== plainName(model)) parts.push(`実際のモデル ${usage.resolvedModel}`)
   let context = ''
   if (usage.contextWindow) {
     const used = usage.contextUsed ?? (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0)
@@ -290,8 +306,11 @@ export default function MessageView({ message, providers, streaming, project, pr
   const blocks = streaming ? streaming.blocks : message.content
   const usage = streaming ? streaming.usage : message.usage
   const text = textOf({ content: blocks })
-  const provider = providers.find((item) => item.id === message.provider)
-  const modelName = provider?.models.find((item) => item.id === message.model)?.name ?? message.model
+  // While it streams, the routing may have moved on to another model than the message was stored with
+  const switched = live && usage?.routeReason ? usage : null
+  const provider = providers.find((item) => item.id === (switched?.resolvedProvider ?? message.provider))
+  const modelName = provider?.models.find((item) => item.id === switched?.resolvedModel)?.name
+    ?? provider?.models.find((item) => item.id === message.model)?.name ?? message.model
   const handover = blocks.find((block) => block.type === 'handover')
   const parts = pieces(blocks, live, { project, projects, onOpenFile })
 
@@ -310,6 +329,7 @@ export default function MessageView({ message, providers, streaming, project, pr
         {message.agent && message.agent !== message.provider && <span>· {AGENT_LABEL[message.agent] ?? message.agent} 経由</span>}
         {live && <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-label="応答中" />}
       </div>
+      {usage?.routeReason && <div className="-mt-0.5 mb-1.5"><RouteReason usage={usage} /></div>}
       <div className="flex flex-col gap-2">
         {parts.map((part) => <div key={part.key}>{part.node}</div>)}
         {live && parts.length === 0 && <p className="text-muted">…</p>}
@@ -328,7 +348,7 @@ export default function MessageView({ message, providers, streaming, project, pr
       {STATUS_LABEL[message.status] && <p className="mt-2 text-xs text-warn">{STATUS_LABEL[message.status]}</p>}
       {!live && (
         <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted">
-          {usage && <UsageLine usage={usage} />}
+          {usage && <UsageLine usage={usage} model={message.model} />}
           <span className="ml-auto flex md:opacity-0 md:group-hover:opacity-100">
             {text && <CopyButton text={text} />}
             <button onClick={onFork} className="rounded p-1 hover:text-fg" title="ここから分岐" aria-label="ここから分岐">

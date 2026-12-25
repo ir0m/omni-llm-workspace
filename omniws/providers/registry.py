@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..config import Settings
+from ..pricing import lookup
 from .anthropic_api import AnthropicProvider
 from .base import ChatProvider, ModelInfo, ProviderError
 from .openai_compat import OpenAICompatProvider
@@ -45,7 +46,8 @@ def build_providers(settings: Settings) -> dict[str, ChatProvider]:
     if settings.openrouter_api_key:
         found["openrouter"] = OpenAICompatProvider("openrouter", KNOWN["openrouter"][0], "api", OPENROUTER_URL,
                                                    secret(settings.openrouter_api_key),
-                                                   headers={"X-Title": "OmniLLMWorkspace"})
+                                                   headers={"X-Title": "OmniLLMWorkspace"},
+                                                   preferences=settings.openrouter_preferences)  # read for each request
     if settings.ollama_base_url:
         root = settings.ollama_base_url.rstrip("/").removesuffix("/v1")
         found["ollama"] = OpenAICompatProvider("ollama", KNOWN["ollama"][0], "local", f"{root}/v1", ollama_root=root)
@@ -86,6 +88,7 @@ class Registry:
         if fixed:  # OMNI_MODELS_* decides the list; known details are kept
             known = {model.id: model for model in models}
             models, error = [known.get(name) or ModelInfo(id=name, name=name) for name in fixed], None
+        models = [model if model.price or model.dynamic else replace(model, price=lookup(provider_id, model.id)) for model in models]
         result = ModelList(models=models, error=error, fetched_at=time.monotonic())
         self.cache[provider_id] = result
         return result

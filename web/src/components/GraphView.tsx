@@ -15,7 +15,7 @@ import GraphPermissions, { permissionSummary } from './GraphPermissions'
 import { FolderChanges, modelName, NodeOutput, Now } from './GraphOutput'
 import { OUTPUT_EVENTS, useWorkflowOutput } from '../workflowOutput'
 import GraphCanvas, { NODE_STATE, type NodeState } from './GraphCanvas'
-import { Markdown } from './MessageView'
+import { costText, Markdown } from './MessageView'
 
 /** Which step asks; parallel work is named, since several may ask at the same time */
 function askedBy(run: WorkflowRun, ask: InboxApproval, label = 'エージェント') {
@@ -150,7 +150,7 @@ function choices(executors: Executor[], mode: Mode): Choice[] {
   return executors.filter((executor) => usable(executor, mode)).flatMap((executor) => {
     const first = startTarget(executor)
     return [...executor.models].sort((a, b) => Number(b.id === first.model) - Number(a.id === first.model)).map((model) => ({
-      key: `${executor.id}::${model.id}`, label: `${executor.label} / ${model.name}`, executor,
+      key: `${executor.id}::${model.id}`, label: executor.kind === 'router' ? `${executor.label}（${model.name}）` : `${executor.label} / ${model.name}`, executor,
       target: { provider: executor.id, model: model.id, effort: model.id === first.model ? first.effort : null },
     }))
   })
@@ -200,11 +200,12 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const workers = kind === 'research' ? reviewers : coders
   const coderChoice = workers.find((item) => item.key === coder) ?? workers[0]
   // A review by another model finds more
-  const reviewerChoice = reviewers.find((item) => item.key === reviewer) ?? reviewers.find((item) => item.executor.id !== coderChoice?.executor.id) ?? reviewers[0]
+  const automatic = coderChoice?.executor.kind === 'router'  // it keeps the checks to other models than the author by itself
+  const reviewerChoice = reviewers.find((item) => item.key === reviewer) ?? (automatic ? reviewers.find((item) => item.key === coderChoice.key) : undefined) ?? reviewers.find((item) => item.executor.id !== coderChoice?.executor.id) ?? reviewers[0]
   // It runs commands, so it takes a model that can work in Code; another one than the author's looks with fresh eyes
   const canTry = !!preset?.supports_evaluator && !!shell.config?.allow_shell
   const verifierChoice = !canTry || verifier === '' ? undefined
-    : coders.find((item) => item.key === verifier) ?? coders.find((item) => item.executor.id !== coderChoice?.executor.id) ?? coderChoice
+    : coders.find((item) => item.key === verifier) ?? (automatic ? coderChoice : undefined) ?? coders.find((item) => item.executor.id !== coderChoice?.executor.id) ?? coderChoice
   const useCopy = canCopy && (copy ?? !!preset?.default_worktree)
   const parallel = !!preset?.supports_tasks
   const reading = kind === 'research'
@@ -286,6 +287,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       {!reading && <label className="block text-xs text-muted">チェックに使うコマンド
         <input aria-label="チェックに使うコマンド" value={command} disabled={!contract?.enabled} onChange={(event) => setCommand(event.target.value)} placeholder="npm test" className={`${field} mt-1 font-mono text-[13px] text-fg disabled:opacity-50`} /></label>}
     </div>
+    {[coderChoice, plannerChoice, reviewerChoice, verifierChoice].some((item) => item?.executor.kind === 'router') && <p className="mt-1.5 text-xs text-muted">自動ルーティングは、段階ごとに内容と費用からモデルを選びます。やり直しでは強いモデルに上げ、{preset?.supports_evaluator ? '実地確認とレビューには実装と別のモデルを使います。' : '混雑時は別のモデルに切り替えます。'}</p>}
     {reading && <p className="mt-1.5 text-xs text-muted">読み取りだけで進みます。調査は3〜5件に分かれ、その分だけモデルを使います。</p>}
     {!reading && <>
     {contract && !contract.enabled && <p className="mt-1.5 text-xs text-warn">コマンドの実行が許可されていないため、自動チェックなしで進みます（設定の「対話型端末」と .env の OMNI_ALLOW_TERMINAL=true が必要です）。</p>}
@@ -447,7 +449,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       {permitting && !ended && <div className="border-t border-border p-3"><GraphPermissions value={permissions} gates={gates} fanout={run.kind === 'parallel-fanout'} config={shell.config} width={width - 26} busy={busy} check={check}
         onChange={(value) => { setChosen(value); void act(() => api.setWorkflowPermissions(run.id, value), '権限を変更できませんでした').finally(() => setChosen(null)) }} /></div>}
     </div>}
-    <p aria-label="使うものと場所" className="mt-2 break-words px-1 text-xs text-muted">{[...models, ...(reading ? ['読み取りだけ'] : [`チェック: ${check ?? 'なし'}`]), `場所: ${place}`].join(' · ')}</p>
+    <p aria-label="使うものと場所" className="mt-2 break-words px-1 text-xs text-muted">{[...models, ...(reading ? ['読み取りだけ'] : [`チェック: ${check ?? 'なし'}`]), `場所: ${place}`, ...(run.usage?.costUsd !== undefined ? [`費用の合計: ${costText(run.usage)}`] : [])].join(' · ')}</p>
     {(tasks.length > 0 || goal !== run.title) && <details className="mt-2 text-sm"><summary className="cursor-pointer text-muted">頼んだこと</summary>
       {tasks.length ? <ol className="mt-1 list-decimal space-y-1 pl-6">{tasks.map((task, index) => <li key={index} className="whitespace-pre-wrap">{task}</li>)}</ol> : <p className="mt-1 whitespace-pre-wrap">{goal}</p>}</details>}
     {broken && working(run) && <p role="status" className="mt-2 text-xs text-warn">接続が切れました。再接続しています…</p>}

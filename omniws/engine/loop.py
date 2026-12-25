@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .harness import RunBudget, VerifyContract, VerifyResult, git_state_hash
+from .harness import RunBudget, VerifyContract, VerifyResult, add_usage, git_state_hash
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class TurnOutcome:
     changed_files: list[str] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)  # what really ran, by the record rather than the reply
     proposal: str = ""  # a plan the agent put somewhere other than its reply
+    untouched: bool = False  # it failed before the model said or did anything, so another one can take over
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,7 @@ class LoopResult:
     status: str  # passed | exhausted | circuit_open | budget_exceeded | turn_failed | cancelled
     reason: str
     attempts: list[VerifyAttempt]
-    total_usage: dict[str, int]
+    total_usage: dict[str, Any]
     elapsed_seconds: float
 
     @property
@@ -110,16 +111,7 @@ VerifyRunner = Callable[[str | None], Awaitable[VerifyResult]]
 EventSink = Callable[[LoopEvent], Awaitable[None] | None]
 
 
-def _accumulate_usage(total: dict[str, int], usage: dict[str, Any] | None) -> None:
-    if not usage:
-        return
-    for key in ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"):
-        raw = usage.get(key)
-        if isinstance(raw, (int, float)) and raw > 0:
-            total[key] = total.get(key, 0) + int(raw)
-
-
-def _spent_tokens(total: dict[str, int]) -> int:
+def _spent_tokens(total: dict[str, Any]) -> int:
     return total.get("inputTokens", 0) + total.get("outputTokens", 0)
 
 
@@ -172,7 +164,7 @@ async def run_verify_fix_loop(
     """Execute an agent turn followed by deterministic verification, retrying on failure within strict bounds."""
     cfg = (budget or LoopBudget()).normalized(global_max_attempts=global_max_attempts)
     started = time.monotonic()
-    total_usage: dict[str, int] = {}
+    total_usage: dict[str, Any] = {}
     attempts: list[VerifyAttempt] = []
     cached_ok_hash: str | None = None
     last_failure_sig: tuple[str, str] | None = None
@@ -205,7 +197,7 @@ async def run_verify_fix_loop(
         await _emit(on_event, LoopEvent("attempt_started", attempt, {"fresh_session": fresh, "state_hash": state_before}))
 
         turn = await run_turn(prompt, fresh, {**base_meta, "attempt": attempt, "max_attempts": cfg.max_attempts})
-        _accumulate_usage(total_usage, turn.usage)
+        add_usage(total_usage, turn.usage)
         state_after = read_state_hash()
         await _emit(on_event, LoopEvent("turn_finished", attempt, {"status": turn.status, "run_id": turn.run_id}))
 
@@ -361,7 +353,7 @@ class ChecklistResult:
     progress: ChecklistProgress
     completed_ids: list[str]
     failed_item_id: str | None
-    total_usage: dict[str, int]
+    total_usage: dict[str, Any]
     elapsed_seconds: float
 
     @property
@@ -424,7 +416,7 @@ async def run_checklist_loop(
 ) -> ChecklistResult:
     """Process remaining checklist items one-by-one in fresh context windows with external checkpoints."""
     started = time.monotonic()
-    total_usage: dict[str, int] = {}
+    total_usage: dict[str, Any] = {}
     completed_ids: list[str] = []
 
     async def checkpoint() -> None:
@@ -453,7 +445,7 @@ async def run_checklist_loop(
                 on_event=on_event,
                 metadata=meta,
             )
-            _accumulate_usage(total_usage, loop_res.total_usage)
+            add_usage(total_usage, loop_res.total_usage)
             item.attempts += len(loop_res.attempts)
             if not loop_res.ok:
                 await checkpoint()
@@ -481,7 +473,7 @@ async def run_checklist_loop(
             continue
 
         turn = await run_turn(prompt, True, meta)
-        _accumulate_usage(total_usage, turn.usage)
+        add_usage(total_usage, turn.usage)
         item.attempts += 1
         if turn.status != "complete":
             await checkpoint()

@@ -5,7 +5,7 @@ import { api, errorText, type ChangeStage, type FileDiff, type InboxApproval, ty
 import type { Shell } from '../shell'
 import type { Notes } from '../diffNotes'
 import DiffView from './DiffView'
-import { BlockList, UsageLine } from './MessageView'
+import { BlockList, RouteReason, UsageLine } from './MessageView'
 
 const seconds = (from: number, to: number) => { const all = Math.max(0, Math.round((to - from) / 1000)); return all < 60 ? `${all}秒` : `${Math.floor(all / 60)}分${all % 60}秒` }
 
@@ -52,6 +52,7 @@ export function Now({ entries, labelOf, tasks, asks, otherwise, shell }: {
 
 export function modelName(shell: Shell, provider: string, model: string): string {
   const executor = shell.executors.find((item) => item.id === provider)
+  if (provider === 'router') return `自動ルーティング（${executor?.models.find((item) => item.id === model)?.name ?? model}）`
   return `${executor?.label ?? provider} / ${executor?.models.find((item) => item.id === model)?.name ?? model}`
 }
 
@@ -93,6 +94,7 @@ function Turn({ turn, checks, open, name, onRestore, shell, tabId }: { onRestore
         : <span className="shrink-0 text-xs text-danger">{turn.status === 'cancelled' ? '停止' : '失敗'}</span>}
     </button>
     {expanded && <div className="flex flex-col gap-2 border-t border-border p-3 text-sm">
+      <RouteReason usage={turn.usage} />
       <details className="text-xs text-muted"><summary className="cursor-pointer">AI に渡した指示</summary><pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-surface p-2 font-sans">{turn.prompt}</pre></details>
       <BlockList blocks={turn.blocks} live={live} project={turn.project} projects={shell.projects} onOpenFile={(target) => shell.openFile(target, tabId)} />
       {!turn.blocks.length && <p className="text-muted">{live ? '…' : '出力はありません'}</p>}
@@ -101,7 +103,7 @@ function Turn({ turn, checks, open, name, onRestore, shell, tabId }: { onRestore
       <Decisions turn={turn} />
       {turn.checkpoint && onRestore && <button onClick={() => onRestore(turn, name)} className="flex items-center gap-1.5 self-start rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-raised"><Undo2 className="size-3.5" aria-hidden />作業コピーをこの前の状態に戻す</button>}
       {turn.checkpoint_error && <p className="text-xs text-warn">この前の状態は保存できませんでした: {turn.checkpoint_error}</p>}
-      {turn.usage && <p className="text-xs text-muted"><UsageLine usage={turn.usage} /></p>}
+      {turn.usage && <p className="text-xs text-muted"><UsageLine usage={turn.usage} model={turn.model} /></p>}
     </div>}
   </li>
 }
