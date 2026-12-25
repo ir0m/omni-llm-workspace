@@ -8,7 +8,7 @@ import type { Place, Rect, Side, Space, Tab, TabKind } from '../spaces'
 import ChatView from './ChatView'
 import Finder from './Finder'
 import { DOT, TAB_DRAG } from './Sidebar'
-import { below, KIND, Menu, MenuItem, MenuLine, projectKinds, shortName, type Point } from './ui'
+import { below, dropSide, HALF, KIND, Menu, MenuItem, MenuLine, projectKinds, shortName, type Point } from './ui'
 
 const DocsView = lazy(() => import('./DocsView'))
 const GitPanel = lazy(() => import('./GitPanel'))
@@ -100,8 +100,8 @@ export default function Pane(props: PaneProps) {
           {kinds.filter((kind) => kind !== tab.kind).map((kind) => <MenuItem key={kind} icon={KIND[kind].icon} label={KIND[kind].label} onClick={run(() => props.onKind(kind))} />)}
           <MenuLine /></>}
         <MenuItem icon={CopyPlus} label="新しいタブに複製" onClick={run(props.onDuplicate)} />
-        {wide && panes < 4 && <MenuItem icon={Columns2} label="右に分割" hint="Alt S" onClick={run(() => props.onSplit('right'))} />}
-        {wide && panes < 4 && <MenuItem icon={Rows2} label="下に分割" hint="Alt Shift S" onClick={run(() => props.onSplit('bottom'))} />}
+        {wide && width < 440 && panes < 4 && <MenuItem icon={Columns2} label="右に分割" hint="Alt S" onClick={run(() => props.onSplit('right'))} />}
+        {wide && width < 440 && panes < 4 && <MenuItem icon={Rows2} label="下に分割" hint="Alt Shift S" onClick={run(() => props.onSplit('bottom'))} />}
         {props.spaces.length > 0 && <MenuLine />}
         {props.spaces.map((space) => <MenuItem key={space.id} label={`「${space.name}」へ移す`} onClick={run(() => props.onSpace(space.id))}
           icon={() => <span className={`mx-0.5 size-3 shrink-0 rounded-full ${DOT[space.color] ?? DOT.indigo}`} />} />)}
@@ -163,27 +163,18 @@ export function Divider({ dir, at, ratio, size, onRatio }: {
   </div>
 }
 
-const half: Record<Side, string> = { left: 'inset-y-0 left-0 w-1/2', right: 'inset-y-0 right-0 w-1/2', top: 'inset-x-0 top-0 h-1/2', bottom: 'inset-x-0 bottom-0 h-1/2', center: 'inset-0' }
-
 /** While a tab is dragged, covers the panes (editors and PDFs would swallow the drag) and shows where it would go. */
 export function DropZones({ panes, full, onDrop }: { panes: { tab: string; rect: Rect }[]; full: boolean; onDrop: (pane: string, side: Side) => void }) {
   const [over, setOver] = useState<{ pane: string; side: Side } | null>(null)
-  const side = (event: React.DragEvent): Side => {
-    if (full) return 'center'
-    const box = event.currentTarget.getBoundingClientRect()
-    const [x, y] = [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height]
-    const nearest = ([['left', x], ['right', 1 - x], ['top', y], ['bottom', 1 - y]] as [Side, number][]).reduce((a, b) => b[1] < a[1] ? b : a)
-    return nearest[1] < 0.28 ? nearest[0] : 'center'
-  }
   return <>{panes.map(({ tab, rect }) => <div key={tab} data-drop={tab} style={{ left: percent(rect.x), top: percent(rect.y), width: percent(rect.w), height: percent(rect.h) }} className="absolute z-30"
     onDragOver={(event) => {
       if (!event.dataTransfer.types.includes(TAB_DRAG)) return
       event.preventDefault()
-      const next = side(event)
+      const next = dropSide(event, full)
       if (over?.pane !== tab || over.side !== next) setOver({ pane: tab, side: next })
     }}
     onDragLeave={() => setOver(null)}
-    onDrop={(event) => { event.preventDefault(); onDrop(tab, side(event)) }}>
-    {over?.pane === tab && <span className={`pointer-events-none absolute m-1 rounded-xl border-2 border-accent bg-accent/15 ${half[over.side]}`} />}
+    onDrop={(event) => { event.preventDefault(); onDrop(tab, dropSide(event, full)) }}>
+    {over?.pane === tab && <span className={`pointer-events-none absolute m-1 rounded-xl border-2 border-accent bg-accent/15 ${HALF[over.side]}`} />}
   </div>)}</>
 }

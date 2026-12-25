@@ -104,12 +104,12 @@ export default function GraphView({ project, runId, width, visible, shell, tabId
     {over.length > 1 && <button onClick={() => void remove(over)} className="mt-2 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs text-muted hover:text-danger"><Trash2 className="size-3.5" aria-hidden />終わった {over.length} 件を削除</button>}</>
   const room = width - (beside ? LIST : 0) - 32
   return <div className="flex min-h-0 flex-1">
-    {beside && <aside aria-label="これまでの実行" style={{ width: LIST }} className="shrink-0 overflow-y-auto border-r border-border p-2">
+    {beside && <aside aria-label="これまでの実行" style={{ width: LIST }} className="scroll-stable shrink-0 overflow-y-auto border-r border-border p-2">
       <button onClick={() => onRun(null)} aria-current={!runId ? 'page' : undefined}
         className={`mb-2 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm ${!runId ? 'bg-raised font-medium' : 'hover:bg-raised/60'}`}><Plus className="size-4" aria-hidden />新しく始める</button>
       {list}
     </aside>}
-    <div className="min-w-0 flex-1 overflow-y-auto">
+    <div className="scroll-stable min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-4xl p-4 pb-16">
         {error && <p role="alert" className="mb-3 rounded-lg border border-danger/40 bg-danger/10 p-2.5 text-sm text-danger">{error}</p>}
         {runId ? <>

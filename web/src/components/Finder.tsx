@@ -131,12 +131,12 @@ export default function Finder({ shell, project, onOpen, overlay, autoFocus = fa
     <div role="dialog" aria-modal="true" aria-label="検索・移動" onClick={(event) => event.stopPropagation()}
       className="flex max-h-[75dvh] w-full max-w-xl flex-col rounded-2xl border border-border bg-bg p-2 shadow-2xl">
       {field}
-      <div className="min-h-0 flex-1 overflow-y-auto">{results}</div>
+      <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">{results}</div>
     </div>
     {created}
   </div>
 
-  return <div className="min-h-0 flex-1 overflow-y-auto">
+  return <div className="scroll-stable min-h-0 flex-1 overflow-y-auto">
     <div className="mx-auto w-full max-w-3xl px-4 pb-16 pt-6">
       {project && <div className="mb-4 flex items-center gap-2">
         <button onClick={() => onOpen(START, 'here')} className="-ml-1.5 flex items-center gap-1 rounded-lg px-1.5 py-1 text-sm text-muted hover:text-fg">

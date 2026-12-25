@@ -2,7 +2,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FolderTree, GitBranch, MessageSquare, Play, Search, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
-import type { TabKind } from '../spaces'
+import type { Side, TabKind } from '../spaces'
 
 export const KIND: Record<TabKind, { label: string; icon: LucideIcon }> = {
   start: { label: '新しいタブ', icon: Search },
@@ -25,6 +25,18 @@ export const shortName = (project: string) => project.split('/').pop()!
 
 /** A copy of a project made for one job, as "app-wf-0123456789ab": its source's name, else null. */
 export const copyOf = (project: string): string | null => project.match(/^(.+)-(?:wf|task)-[0-9a-f]{12}$/)?.[1] ?? null
+
+/** The part of a pane a tab would take when it is dropped there. */
+export const HALF: Record<Side, string> = { left: 'inset-y-0 left-0 w-1/2', right: 'inset-y-0 right-0 w-1/2', top: 'inset-x-0 top-0 h-1/2', bottom: 'inset-x-0 bottom-0 h-1/2', center: 'inset-0' }
+
+/** Near an edge: that side. In the middle, or when no more panes fit: the pane itself. */
+export function dropSide(event: React.DragEvent, full: boolean): Side {
+  if (full) return 'center'
+  const box = event.currentTarget.getBoundingClientRect()
+  const [x, y] = [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height]
+  const nearest = ([['left', x], ['right', 1 - x], ['top', y], ['bottom', 1 - y]] as [Side, number][]).reduce((a, b) => b[1] < a[1] ? b : a)
+  return nearest[1] < 0.28 ? nearest[0] : 'center'
+}
 
 export type Point = { x: number; y: number }
 

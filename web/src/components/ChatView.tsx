@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUp, File as FileIcon, Mic, MicOff, Paperclip, RefreshCw, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
+import { ArrowUp, File as FileIcon, MessageSquarePlus, Mic, MicOff, Paperclip, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
 import {
   api, attachmentsOf, attachmentUrl, textOf, uploadAttachment, type AiContextPack, type AttachmentInfo, type ApprovalMode, type Draft, type Mode,
   type McpServer, type PermissionAsk, type Target,
@@ -517,8 +517,8 @@ export default function ChatView(props: Props) {
       {props.actions && createPortal(<>
         {temporary && <span className="flex shrink-0 items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-xs text-warn" title="アプリには保存します。エージェント側には記録やメモリを残しません">
           <Timer className="size-3" aria-hidden />一時</span>}
-        {conversationId && <button onClick={() => load(conversationId).catch(onError)} disabled={!!live || sending} aria-label="会話を更新" title="会話を更新"
-          className="shrink-0 rounded-lg p-1.5 text-muted hover:text-fg disabled:opacity-40"><RefreshCw className="size-4" aria-hidden /></button>}
+        {conversationId && <button onClick={() => { shell.open({ kind: 'chat', project: tab.project, ref: null }, 'tab', tab.id) }} aria-label="新しいチャットを開く" title="新しいチャットを開く"
+          className="shrink-0 rounded-lg p-1.5 text-muted hover:text-fg"><MessageSquarePlus className="size-4" aria-hidden /></button>}
       </>, props.actions)}
       <div
         ref={scroller}
@@ -526,7 +526,7 @@ export default function ChatView(props: Props) {
           const element = event.currentTarget
           stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
         }}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="scroll-stable min-h-0 flex-1 overflow-y-auto"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6">
           {messages.length === 0 && (
@@ -693,9 +693,9 @@ export default function ChatView(props: Props) {
             className={`rounded-xl p-2 disabled:opacity-40 ${dictation.listening ? 'animate-pulse bg-danger/10 text-danger' : 'text-muted hover:text-fg'}`}>
             {dictation.listening ? <MicOff className="size-5" aria-hidden /> : <Mic className="size-5" aria-hidden />}
           </button>
-          {!voiceBlocked && <select value={voiceLanguage} aria-label="音声入力の言語" title="音声入力の言語"
+          {dictation.listening && <select value={voiceLanguage} aria-label="音声入力の言語" title="音声入力の言語"
             onChange={(event) => { setVoiceLanguage(event.target.value); saveLanguage(event.target.value); dictation.restart() }}
-            className={`mb-1.5 w-[4.5rem] shrink-0 rounded-lg border border-border bg-bg px-1 py-0.5 text-xs text-muted ${dictation.listening ? '' : props.width < 640 ? 'hidden' : ''}`}>
+            className={`mb-1.5 w-[4.5rem] shrink-0 rounded-lg border border-border bg-bg px-1 py-0.5 text-xs text-muted`}>
             {LANGUAGES.map((item) => <option key={item.code} value={item.code}>{item.label}</option>)}
           </select>}
           <textarea

@@ -76,7 +76,7 @@ export default function ScriptsPanel({ project, onAskAi }: {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 text-xs">
+    <div className="scroll-stable flex min-h-0 flex-1 flex-col overflow-y-auto p-3 text-xs">
       <div className="mb-2 flex items-center gap-2">
         <Terminal className="size-4 text-muted" aria-hidden />
         <span className="font-medium">自動化スクリプト（0トークン実行）</span>

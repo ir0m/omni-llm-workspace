@@ -363,7 +363,7 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     shown(page, "メッセージ").fill("スクロール確認\n" * 60)
     button(page, "送信").click()
     expect(page.get_by_text("こんにちは、世界").filter(visible=True)).to_be_visible()
-    expect(button(page, "会話を更新")).to_be_enabled()
+    expect(button(page, "停止")).to_have_count(0)  # the reply is finished
     history = page.locator("main > .overflow-y-auto").filter(visible=True)
     gap = "el => el.scrollHeight - el.clientHeight - el.scrollTop"
     assert history.evaluate("el => el.scrollTop > 40") and history.evaluate(gap) == 0
@@ -614,6 +614,59 @@ def file_steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.reload()
     expect(sidebar.get_by_role("heading", name="研究")).to_be_visible()
     assert panes(page) == ["新しいタブ", "変更"], panes(page)
+
+    # The split is also in the sidebar, and can be changed there
+    split = sidebar.get_by_role("region", name="分割")
+    expect(split.locator("[data-split]")).to_have_count(2)
+    split.get_by_role("button", name="分割の画面「変更」の下に分割").click()
+    expect(split.locator("[data-split]")).to_have_count(3)
+    assert len(panes(page)) == 3, panes(page)
+    page.screenshot(path=str(artifacts / "split-sidebar.png"))
+    split.get_by_role("button", name="分割をすべて解除").click()
+    expect(split).to_have_count(0)
+    assert len(panes(page)) == 1, panes(page)
+    button(page, "配置を元に戻す").click()
+    expect(split.locator("[data-split]")).to_have_count(3)
+    split.get_by_role("button", name="「変更」を分割から外す").click()
+    expect(split.locator("[data-split]")).to_have_count(2)
+    split.get_by_role("button", name="分割をすべて解除").click()
+
+    # Folders of tabs: made from a tab, filled by dragging, closed, reloaded, dissolved
+    tab("変更").click(button="right")
+    page.get_by_role("menuitem", name="新しいフォルダに入れる").click()
+    shown(page, "フォルダの名前").fill("調査")
+    page.keyboard.press("Enter")
+    folder = tabs.locator("li", has=page.get_by_role("button", name="フォルダ「調査」（", exact=False)).first
+    expect(folder.locator("li")).to_have_count(1)
+    header = page.get_by_role("button", name="フォルダ「調査」（", exact=False)
+    tab("新しいタブ").first.drag_to(header)
+    expect(folder.locator("li")).to_have_count(2)
+    page.screenshot(path=str(artifacts / "folder.png"))
+    tab("変更").click()
+    header.click()  # closed: only the tab on the screen is left in the list
+    expect(folder.locator("li")).to_have_count(1)
+    page.wait_for_timeout(1200)
+    page.reload()
+    expect(folder.locator("li")).to_have_count(1)
+    header.click()
+    expect(folder.locator("li")).to_have_count(2)
+    folder.locator("li").first.click(button="right")
+    page.get_by_role("menuitem", name="フォルダから出す").click()
+    expect(folder.locator("li")).to_have_count(1)
+    header.click(button="right")
+    page.get_by_role("menuitem", name="フォルダを解除（タブは残す）").click()
+    expect(folder).to_have_count(0)
+    expect(tab("変更")).to_have_count(1)
+
+    # Spaces change places by dragging or from the menu
+    dots = sidebar.get_by_role("group", name="スペース").locator("button[aria-pressed]")
+    names = "els => els.map((el) => el.title)"
+    assert dots.evaluate_all(names) == ["マイスペース", "研究"]
+    dots.nth(1).drag_to(dots.nth(0), target_position={"x": 4, "y": 16})
+    expect(dots.first).to_have_attribute("title", "研究")
+    dots.nth(0).click(button="right")
+    page.get_by_role("menuitem", name="右へ移動").click()
+    expect(dots.first).to_have_attribute("title", "マイスペース")
 
     # Phone width: tab list, and swiping between tabs but never on the handwriting canvas
     button(page, "スペース: マイスペース").click()

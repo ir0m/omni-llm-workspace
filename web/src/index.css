@@ -46,6 +46,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Thin, quiet scrollbars. Where the length of the content changes by itself, the room for the bar is always kept:
+   otherwise a bar that appears makes the content narrower and higher, or lower again, and the bar comes and goes. */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-muted) 45%, transparent) transparent; }
+@utility scroll-stable { scrollbar-gutter: stable; }
+
 /* iOS zooms into any field under 16px when it gets focus, and stays zoomed: keep fields at 16px on touch screens */
 @media (pointer: coarse) {
   input, select, textarea:not(.xterm-helper-textarea) { font-size: 16px !important; }

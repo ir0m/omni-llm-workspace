@@ -400,6 +400,10 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
     if (tab && tab.kind !== 'start') notify(`「${titles(tab)}」を閉じました`, undo)
   }, [apply, latest, notify, titles, undo])
 
+  const unsplit = useCallback((id: string) => {
+    if (apply(spaces.unsplit(latest.current, id), 'replace')) notify('分割を閉じました', undo)
+  }, [apply, latest, notify, undo])
+
   const focusedTitle = titles(focusedTab)
   useEffect(() => {
     if (focusedTab.kind !== 'chat') document.title = `${focusedTitle} · OmniLLMWorkspace`
@@ -496,8 +500,21 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
         actions={{
           show: showTab, close, split, drag: setDragged, rename: (id, name) => { apply(spaces.nameTab(latest.current, id, name), 'none') },
           duplicate: (id) => { apply(spaces.duplicate(latest.current, id)) },
-          closeOthers: (id) => apply(spaceTabs.filter((tab) => tab.id !== id).reduce((next, tab) => spaces.close(next, tab.id), spaces.show(latest.current, id)), 'replace'),
-          move: (id, space, before) => { setDragged(null); apply(spaces.moveTab(latest.current, id, space, before), 'replace') },
+          closeOthers: (id) => apply(spaceTabs.filter((tab) => tab.id !== id && tab.folder === spaceTabs.find((item) => item.id === id)?.folder).reduce((next, tab) => spaces.close(next, tab.id), spaces.show(latest.current, id)), 'replace'),
+          move: (id, space, before, folder) => { setDragged(null); apply(spaces.moveTab(latest.current, id, space, before, folder), 'replace') },
+          unsplit, unsplitAll: () => { if (apply(spaces.unsplitAll(latest.current), 'replace')) notify('分割をすべて解除しました', undo) },
+          dock: (id, pane, side) => { setDragged(null); apply(spaces.dock(latest.current, id, pane, side)) },
+          addFolder: (tab) => {
+            apply(spaces.addFolder(latest.current, '新しいフォルダ', tab), 'replace')
+            return spaces.spaceOf(latest.current).folders!.at(-1)!.id
+          },
+          renameFolder: (id, name) => { apply(spaces.nameFolder(latest.current, id, name), 'none') },
+          removeFolder: (id) => { apply(spaces.removeFolder(latest.current, id), 'replace') },
+          closeFolder: (id) => {
+            const folder = spaces.spaceOf(latest.current).folders?.find((item) => item.id === id)
+            if (folder && apply(spaces.closeFolder(latest.current, id), 'replace')) notify(`フォルダ「${folder.name}」を閉じました`, undo)
+          },
+          moveFolder: (id, before) => { apply(spaces.moveFolder(latest.current, id, before), 'replace') },
         }}
         onSearch={() => { setDrawerOpen(false); setFinderOpen(true) }} onNewTab={newTab} onUndo={canUndo ? undo : null}
         onApproval={openApproval} onSpace={(id) => apply(spaces.switchTo(latest.current, id))}
@@ -507,6 +524,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           return latest.current.current
         }}
         onEditSpace={(id, patch) => apply(spaces.editSpace(latest.current, id, patch))} onRemoveSpace={(id) => apply(spaces.removeSpace(latest.current, id), 'replace')}
+        onMoveSpace={(id, before) => apply(spaces.moveSpace(latest.current, id, before), 'replace')}
         onSettings={openSettings} onPasskeys={() => { setDrawerOpen(false); setPasskeysOpen(true) }} onSignOut={() => { void api.logout().finally(onSignedOut) }} />
 
       <div ref={area} className="relative min-w-0 flex-1 overflow-hidden">
@@ -530,7 +548,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
             onDuplicate={() => { apply(spaces.duplicate(latest.current, tab.id)) }} onClose={() => close(tab.id)}
             spaces={state.spaces.filter((space) => space.id !== state.current)} onSpace={(space) => { apply(spaces.moveTab(latest.current, tab.id, space), 'replace') }}
             onSplit={(side) => { if (zoomed) zoom(false); split(tab.id, side) }}
-            onUnsplit={() => { if (apply(spaces.unsplit(latest.current, tab.id), 'replace')) notify('分割を閉じました', undo) }}
+            onUnsplit={() => unsplit(tab.id)}
             onDirty={markDirty}
             onMoved={(from, to) => {
               const inside = (place: Place) => place.kind === 'file' && place.project === tab.project && !!place.ref && (place.ref === from || place.ref.startsWith(`${from}/`))

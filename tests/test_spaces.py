@@ -32,6 +32,17 @@ def test_spaces_keep_tabs_of_different_projects(client):
     assert client.get("/api/spaces").json() == {"revision": 1, "spaces": [mixed]}
 
 
+def test_spaces_keep_folders(client):
+    tab = {"id": "t1", "kind": "chat", "project": "app", "ref": "c1", "folder": "f1"}
+    folders = [{"id": "f1", "name": "調査"}, {"id": "f2", "name": "空"}]
+    with_folders = {**space(tabs=[tab]), "folders": folders}
+    assert client.put("/api/spaces", json={"revision": 0, "spaces": [with_folders]}).status_code == 200
+    assert client.get("/api/spaces").json()["spaces"] == [with_folders]
+    for bad in ([folders[0], folders[0]], [{"id": "f3", "name": ""}], [{**folders[0], "open": True}]):
+        assert client.put("/api/spaces", json={"revision": 1, "spaces": [{**with_folders, "folders": bad}]}).status_code == 422
+    assert client.get("/api/spaces").json()["revision"] == 1
+
+
 def test_a_stale_screen_does_not_overwrite(client):
     assert client.put("/api/spaces", json={"revision": 0, "spaces": [space("A")]}).status_code == 200
     assert client.put("/api/spaces", json={"revision": 0, "spaces": [space("B")]}).status_code == 409

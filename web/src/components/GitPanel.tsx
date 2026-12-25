@@ -92,7 +92,7 @@ export default function GitPanel({ project, canEdit, wide, visible, onChanged, o
 
   return (
     <div className="flex min-h-0 flex-1">
-    {(wide || !selected) && <div className={`flex min-h-0 flex-col overflow-y-auto p-3 text-[13px] ${wide ? 'w-80 shrink-0 border-r border-border' : 'w-full'}`}>
+    {(wide || !selected) && <div className={`scroll-stable flex min-h-0 flex-col overflow-y-auto p-3 text-[13px] ${wide ? 'w-80 shrink-0 border-r border-border' : 'w-full'}`}>
       <div className="mb-2 flex items-center gap-1.5">
         <GitBranch className="size-3.5 text-muted" />
         <span className="font-medium">変更とコミット</span>
@@ -181,7 +181,7 @@ export default function GitPanel({ project, canEdit, wide, visible, onChanged, o
           <span className="min-w-0 flex-1 break-all">{selected.path}</span>
           <button onClick={() => onOpenFile(selected.path)} className="flex shrink-0 items-center gap-1 rounded-lg border border-border px-2 py-1 text-muted hover:text-accent"><ExternalLink className="size-3.5" aria-hidden />ファイルで開く</button>
         </div>
-        <div className="min-h-0 flex-1 overflow-auto" tabIndex={0} aria-label="差分の内容">
+        <div className="scroll-stable min-h-0 flex-1 overflow-auto" tabIndex={0} aria-label="差分の内容">
           {diffError && <p role="alert" className="p-4 text-sm text-danger">{diffError}</p>}
           {!diff && !diffError && <p className="p-4 text-sm text-muted">読み込み中…</p>}
           {diff && <DiffView diff={diff} />}

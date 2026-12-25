@@ -26,6 +26,15 @@ class TabBody(BaseModel):
     ref: str | None = Field(default=None, max_length=4096)
     # Given by the user; without it the tab is named after what it shows
     name: str | None = Field(default=None, max_length=60)
+    # One of the folders of its space
+    folder: str | None = Field(default=None, max_length=64)
+
+
+class FolderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=60)
 
 
 class SpaceBody(BaseModel):
@@ -35,6 +44,7 @@ class SpaceBody(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     color: str = Field(default="indigo", max_length=20)
     tabs: list[TabBody] = Field(default_factory=list, max_length=200)
+    folders: list[FolderBody] = Field(default_factory=list, max_length=100)
 
 
 class SpacesBody(BaseModel):
@@ -53,8 +63,9 @@ def save_spaces(body: SpacesBody, request: Request):
     """`revision` is the one the change is based on: another device's newer change is never overwritten."""
     ids = [space.id for space in body.spaces]
     tabs = [tab.id for space in body.spaces for tab in space.tabs]
-    if len(set(ids)) != len(ids) or len(set(tabs)) != len(tabs):
-        raise HTTPException(status_code=422, detail="スペースとタブの ID が重複しています")
+    folders = [folder.id for space in body.spaces for folder in space.folders]
+    if any(len(set(group)) != len(group) for group in (ids, tabs, folders)):
+        raise HTTPException(status_code=422, detail="スペース・フォルダ・タブの ID が重複しています")
     with request.app.state.spaces_lock, request.app.state.sessions.begin() as session:
         current = app_settings.read(session, SPACES_KEY, {"revision": 0})["revision"]
         if body.revision != current:

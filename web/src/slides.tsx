@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { api } from './api'
 import { renderMarp, MarpFrame, type MarpDocument } from './marp'
 import { PdfPage, usePdf } from './components/PdfView'
@@ -14,7 +13,7 @@ const splitNotes = (text: string) => text.split(/^---[ \t]*$/m).map((part) => pa
 
 export function useDeck(spec: DeckSpec | null): { deck: Deck | null; error: string | null } {
   const pdfUrl = spec?.kind === 'pdf' ? api.pdfUrl(spec.project, spec.path, spec.version) : null
-  const { pdf, error: pdfError } = usePdf(pdfUrl)
+  const { pdf, ratios, error: pdfError } = usePdf(pdfUrl)
   const [marp, setMarp] = useState<MarpDocument | null>(null)
   const [notes, setNotes] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -45,9 +44,6 @@ export function useDeck(spec: DeckSpec | null): { deck: Deck | null; error: stri
   if (spec.kind === 'marp') {
     return { error, deck: marp && { count: marp.slides.length, notes: marp.notes, slide: (index) => <MarpFrame marp={marp} index={index} /> } }
   }
-  return { error: pdfError, deck: pdf && { count: pdf.numPages, notes, slide: (index) => <PdfSlide pdf={pdf} index={index} /> } }
+  return { error: pdfError, deck: pdf && { count: pdf.numPages, notes, slide: (index) => <PdfPage pdf={pdf} number={index + 1} ratio={ratios[index]} fit="page" /> } }
 }
 
-function PdfSlide({ pdf, index }: { pdf: PDFDocumentProxy; index: number }) {
-  return <PdfPage pdf={pdf} number={index + 1} fit="page" />
-}

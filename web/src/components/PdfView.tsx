@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Eraser, Highlighter, List, Pen, RotateCw, Save, Search, Sparkles, Undo2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Eraser, Highlighter, List, Pen, RotateCw, Save, Search, Sparkles, Undo2, ZoomIn, ZoomOut } from 'lucide-react'
 // The legacy build carries the polyfills that phones and tablets a few versions behind still need
-import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { getDocument, GlobalWorkerOptions, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { api, ApiError } from '../api'
 import { useHorizontalSwipe } from '../swipe'
@@ -19,35 +19,59 @@ export type PdfStroke = {
 type PdfAnnotFile = { version: 1; pages: Record<string, PdfStroke[]> }
 type OutlineEntry = { title: string; page: number; depth: number }
 
-/** Each URL owns its PDF.js loading task, including cancellation and worker cleanup. */
-export function usePdf(url: string | null): { pdf: PDFDocumentProxy | null; error: string | null; loading: boolean } {
-  const [result, setResult] = useState<{ url: string; pdf: PDFDocumentProxy | null; error: string | null } | null>(null)
+/** The same file, whatever its version: `v` only tells the browser to load it again. */
+const fileOf = (url: string) => url.replace(/([?&])v=[^&]*/, '$1')
+
+/**
+ * Loads a document, and gives back its loading task (worker, memory) when it is no longer shown. While a new version
+ * of the same file loads (a compiled document was built again), the old one stays, so nothing blinks.
+ */
+export function usePdf(url: string | null): { pdf: PDFDocumentProxy | null; ratios: number[]; error: string | null; loading: boolean } {
+  const [result, setResult] = useState<{ url: string; pdf: PDFDocumentProxy | null; ratios: number[]; error: string | null; task: PDFDocumentLoadingTask | null } | null>(null)
   useEffect(() => {
     if (!url) return
     let active = true
+    let taken = false
     const task = getDocument({ url, withCredentials: true, useWasm: false })
-    task.promise.then((pdf) => { if (active) setResult({ url, pdf, error: null }) })
-      .catch((reason) => { if (active) setResult({ url, pdf: null, error: reason instanceof Error ? reason.message : 'PDFを読み込めませんでした' }) })
-    return () => { active = false; void task.destroy().catch(() => {}) }
+    task.promise.then(async (pdf) => {
+      const ratios = await ratiosOf(pdf)
+      if (active) { taken = true; setResult({ url, pdf, ratios, error: null, task }) }
+    }).catch((reason) => { if (active) setResult({ url, pdf: null, ratios: [], error: reason instanceof Error ? reason.message : 'PDFを読み込めませんでした', task: null }) })
+    return () => { active = false; if (!taken) void task.destroy().catch(() => {}) }
   }, [url])
-  const current = result?.url === url ? result : null
-  return { pdf: current?.pdf ?? null, error: current?.error ?? null, loading: !!url && !current }
+  const shown = result?.task
+  useEffect(() => () => { void shown?.destroy().catch(() => {}) }, [shown])
+  const current = url && result && fileOf(result.url) === fileOf(url) ? result : null
+  return { pdf: current?.pdf ?? null, ratios: current?.ratios ?? [], error: current?.error ?? null, loading: !!url && current?.url !== url }
+}
+
+/** Height by width of every page, known before any is drawn: the scroll range never changes by itself. */
+const MEASURED = 300
+async function ratiosOf(pdf: PDFDocumentProxy): Promise<number[]> {
+  const ratio = async (number: number) => {
+    const { width, height } = (await pdf.getPage(number)).getViewport({ scale: 1 })
+    return height / width
+  }
+  // Pages of a very long document are taken to be like its first one until they are drawn
+  const known = await Promise.all(Array.from({ length: pdf.numPages > MEASURED ? 1 : pdf.numPages }, (_, index) => ratio(index + 1).catch(() => 1.414)))
+  return Array.from({ length: pdf.numPages }, (_, index) => known[index] ?? known[0])
 }
 
 /** One page drawn to fit its box: the full width (`fit="width"`), or the whole page inside the box (`fit="page"`). */
-export function PdfPage({ pdf, number, fit = 'width', lazy = false, rotation = 0, className = '',
-  strokes = [], annotating = false, tool = 'pen', color = '#ef4444', width = 0.004, onAddStroke, onEraseStroke, onVisible }: {
-  pdf: PDFDocumentProxy; number: number; fit?: 'width' | 'page'; lazy?: boolean; rotation?: number; className?: string
+export function PdfPage({ pdf, number, fit = 'width', lazy = false, ratio: given, rotation = 0, className = '',
+  strokes = [], annotating = false, tool = 'pen', color = '#ef4444', width = 0.004, onAddStroke, onEraseStroke }: {
+  pdf: PDFDocumentProxy; number: number; fit?: 'width' | 'page'; lazy?: boolean; ratio?: number; rotation?: number; className?: string
   strokes?: PdfStroke[]; annotating?: boolean; tool?: 'pen' | 'highlighter' | 'eraser'; color?: string; width?: number
   onAddStroke?: (page: number, stroke: PdfStroke) => void
   onEraseStroke?: (page: number, id: string) => void
-  onVisible?: (page: number) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [visible, setVisible] = useState(!lazy)
-  const [ratio, setRatio] = useState(1.414)
+  const [found, setFound] = useState<number | null>(null)
+  const upright = found ?? given ?? 1.414
+  const ratio = rotation % 180 ? 1 / upright : upright
   const [draft, setDraft] = useState<[number, number][] | null>(null)
   const drawing = useRef(false)
 
@@ -56,55 +80,55 @@ export function PdfPage({ pdf, number, fit = 'width', lazy = false, rotation = 0
     const resize = new ResizeObserver(() => setSize({ width: element.clientWidth, height: element.clientHeight }))
     resize.observe(element)
     if (!lazy) return () => resize.disconnect()
-    const seen = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          setVisible(true)
-          if (entry.intersectionRatio > 0.35) onVisible?.(number)
-        }
-      }
-    }, { rootMargin: '600px', threshold: [0, 0.4] })
+    // Only pages near the visible part are drawn (again)
+    const seen = new IntersectionObserver((entries) => setVisible(entries.at(-1)!.isIntersecting),
+      { root: element.closest('[data-pdf-scroll]'), rootMargin: '900px 0px' })
     seen.observe(element)
     return () => { resize.disconnect(); seen.disconnect() }
-  }, [lazy, number, onVisible])
+  }, [lazy])
 
   const height = fit === 'page' ? size.height : 0
   const previous = useRef<Promise<unknown>>(Promise.resolve())
+  const drawn = useRef<{ pdf: PDFDocumentProxy; key: string } | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
-  const [renderBox, setRenderBox] = useState({ w: 0, h: 0 })
 
   useEffect(() => {
     if (!visible || !size.width || number < 1 || number > pdf.numPages) return
+    const key = [number, size.width, height, rotation].join()
+    if (drawn.current?.pdf === pdf && drawn.current.key === key) return
     let cancelled = false
     let task: { cancel: () => void; promise: Promise<unknown> } | null = null
     const before = previous.current
-    const done = (async () => {
+    const draw = async () => {
       await before.catch(() => {})
       if (cancelled) return
       const page = await pdf.getPage(number)
+      if (cancelled) return
+      const base = page.getViewport({ scale: 1, rotation })
+      setFound(rotation % 180 ? base.width / base.height : base.height / base.width)
+      const scale = height ? Math.min(size.width / base.width, height / base.height) : size.width / base.width
+      const viewport = page.getViewport({ scale: scale * Math.min(window.devicePixelRatio || 1, 2), rotation })
+      // Drawn aside and put on the page in one go: what was there stays until then, stretched to the new size
+      const aside = document.createElement('canvas')
+      aside.width = Math.max(1, Math.floor(viewport.width))
+      aside.height = Math.max(1, Math.floor(viewport.height))
+      task = page.render({ canvas: aside, viewport })
+      await task.promise
       const target = canvas.current
       if (cancelled || !target) return
-      const base = page.getViewport({ scale: 1, rotation })
-      setRatio(base.height / base.width)
-      const scale = height ? Math.min(size.width / base.width, height / base.height) : size.width / base.width
-      const density = Math.min(window.devicePixelRatio || 1, 2)
-      const viewport = page.getViewport({ scale: scale * density, rotation })
-      target.width = Math.floor(viewport.width)
-      target.height = Math.floor(viewport.height)
-      const cssW = Math.floor(viewport.width / density)
-      const cssH = Math.floor(viewport.height / density)
-      target.style.width = `${cssW}px`
-      target.style.height = `${cssH}px`
-      setRenderBox({ w: cssW, h: cssH })
-      task = page.render({ canvas: target, viewport })
-      await task.promise
+      target.width = aside.width
+      target.height = aside.height
+      target.getContext('2d')!.drawImage(aside, 0, 0)
+      drawn.current = { pdf, key }
       setFailed(null)
-    })()
-    previous.current = done
-    done.catch((reason) => {
-      if (!cancelled) setFailed(reason instanceof Error ? reason.message : 'ページを描画できませんでした')
-    })
-    return () => { cancelled = true; task?.cancel() }
+    }
+    // While a divider is dragged the size changes all the time: draw once it rests
+    const timer = window.setTimeout(() => {
+      const done = draw()
+      previous.current = done
+      done.catch((reason) => { if (!cancelled) setFailed(reason instanceof Error ? reason.message : 'ページを描画できませんでした') })
+    }, drawn.current?.pdf === pdf ? 120 : 0)
+    return () => { cancelled = true; window.clearTimeout(timer); task?.cancel() }
   }, [pdf, number, visible, size.width, height, rotation])
 
   function pointOf(event: React.PointerEvent<SVGSVGElement>): [number, number] {
@@ -115,11 +139,13 @@ export function PdfPage({ pdf, number, fit = 'width', lazy = false, rotation = 0
 
   return <div ref={box} data-pdf-page={number}
     className={`${fit === 'page' ? 'flex h-full w-full items-center justify-center' : 'flex w-full justify-center'} ${className}`}
-    style={fit === 'width' && size.width ? { minHeight: size.width * ratio } : undefined}>
+  >
     {failed && <p role="alert" className="p-3 text-sm text-danger">{number}ページを表示できません: {failed}</p>}
-    <div className={`relative ${failed ? 'hidden' : ''}`} style={renderBox.w ? { width: renderBox.w, height: renderBox.h } : undefined}>
-      <canvas ref={canvas} role="img" aria-label={`${number}ページ`} className="block bg-white shadow" />
-      {(strokes.length > 0 || annotating) && renderBox.w > 0 && (
+    {/* The box has its final size from the start, by CSS alone */}
+    <div className={`relative bg-white shadow ${failed ? 'hidden' : ''}`}
+      style={{ width: fit === 'page' ? Math.min(size.width, size.height / ratio) : '100%', aspectRatio: String(1 / ratio) }}>
+      <canvas ref={canvas} role="img" aria-label={`${number}ページ`} className="absolute inset-0 h-full w-full" />
+      {(strokes.length > 0 || annotating) && (
         <svg
           viewBox="0 0 1 1"
           preserveAspectRatio="none"
@@ -179,7 +205,8 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
   initialPage?: { page: number; tick: number } | null
   onAskAi?: (page: number) => void
 }) {
-  const { pdf, error, loading } = usePdf(url)
+  const { pdf, ratios, error, loading } = usePdf(url)
+  const [zoom, setZoom] = useState(1)
   const container = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState(1)
   const [rotation, setRotation] = useState(0)
@@ -199,8 +226,10 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
 
   const annotPath = project && path && path.toLowerCase().endsWith('.pdf') ? `${path}.annot.json` : null
 
+  const file = url ? fileOf(url) : null
+  useEffect(() => { setPage(1); setZoom(1); setRotation(0); place.current = 0 }, [file])
   useEffect(() => {
-    setPage(1); setHits([]); setOutline([])
+    setHits([]); setOutline([])
     if (!pdf) return
     let active = true
     void (async () => {
@@ -248,15 +277,52 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
     if (!pdf) return
     const clamped = Math.max(1, Math.min(pdf.numPages, next))
     setPage(clamped)
-    const target = container.current?.querySelector(`[data-pdf-page="${clamped}"]`)
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const box = container.current
+    const target = box?.querySelector(`[data-pdf-page="${clamped}"]`)
+    // Only this box scrolls: scrollIntoView would also move the panes around it
+    if (box && target) box.scrollTo({ top: box.scrollTop + target.getBoundingClientRect().top - box.getBoundingClientRect().top - 12, behavior: 'smooth' })
   }, [pdf])
 
+  // How far down the document the reader is: kept when the width or the zoom changes the height of the pages
+  const place = useRef(0)
+  const lastHeight = useRef(0)
+  const keepPlace = useCallback(() => {
+    const box = container.current
+    if (!box || box.scrollHeight === lastHeight.current) return
+    lastHeight.current = box.scrollHeight
+    const top = place.current * box.scrollHeight
+    if (Math.abs(box.scrollTop - top) > 1) box.scrollTop = top
+  }, [])
+  const ready = !!pdf
   useEffect(() => {
-    if (!pdf || !initialPage) return
-    const timer = window.setTimeout(() => jumpTo(initialPage.page), 60)
+    const pages = container.current?.firstElementChild
+    if (!ready || !pages) return
+    const resized = new ResizeObserver(keepPlace)
+    resized.observe(pages)
+    return () => resized.disconnect()
+  }, [ready, keepPlace])
+
+  function scrolled() {
+    const box = container.current!
+    if (box.scrollHeight !== lastHeight.current) return  // moved by the new size, not by the reader
+    place.current = box.scrollTop / box.scrollHeight
+    const line = box.getBoundingClientRect().top + box.clientHeight / 3
+    let now = 1
+    for (const item of box.querySelectorAll('[data-pdf-page]')) {
+      if (item.getBoundingClientRect().top > line) break
+      now = Number(item.getAttribute('data-pdf-page'))
+    }
+    setPage(now)
+  }
+
+  // Once per request: a new version of the document must not go back there
+  const jump = useRef(jumpTo)
+  jump.current = jumpTo
+  useEffect(() => {
+    if (!ready || !initialPage) return
+    const timer = window.setTimeout(() => jump.current(initialPage.page), 60)
     return () => window.clearTimeout(timer)
-  }, [pdf, initialPage, jumpTo])
+  }, [ready, initialPage])
 
   const pageSwipe = useHorizontalSwipe({
     enabled: !annotating && !!pdf && pdf.numPages > 1,
@@ -347,6 +413,9 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
         <button onClick={() => jumpTo(page + 1)} disabled={page >= pdf.numPages} className={btn} aria-label="次のページ"><ChevronRight className="size-3.5" /></button>
 
         <span className="mx-1 h-4 w-px bg-border" />
+        <button onClick={() => setZoom((value) => Math.max(0.5, value / 1.25))} disabled={zoom <= 0.5} className={btn} aria-label="縮小" title="縮小"><ZoomOut className="size-3.5" /></button>
+        <button onClick={() => setZoom(1)} className={`${btn} min-w-12 tabular-nums`} aria-label="幅に合わせる" title="幅に合わせる">{Math.round(zoom * 100)}%</button>
+        <button onClick={() => setZoom((value) => Math.min(4, value * 1.25))} disabled={zoom >= 4} className={btn} aria-label="拡大" title="拡大"><ZoomIn className="size-3.5" /></button>
         <button onClick={() => setRotation((r) => (r + 90) % 360)} className={btn} aria-label="回転" title="90°回転"><RotateCw className="size-3.5" /></button>
 
         {outline.length > 0 && (
@@ -410,7 +479,7 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
 
       <div className="flex min-h-0 flex-1">
         {outlineOpen && outline.length > 0 && (
-          <aside className="w-56 shrink-0 overflow-y-auto border-r border-border bg-bg p-2 text-xs">
+          <aside className="scroll-stable w-56 shrink-0 overflow-y-auto border-r border-border bg-bg p-2 text-xs">
             <p className="mb-1.5 font-medium text-muted">目次</p>
             <ul className="space-y-0.5">
               {outline.map((item, idx) => (
@@ -429,9 +498,11 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
           ref={container}
           data-swipe-ignore={annotating ? 'true' : undefined}
           {...pageSwipe}
-          className="min-h-0 flex-1 overflow-auto bg-surface"
+          data-pdf-scroll
+          onScroll={scrolled}
+          className="scroll-stable min-h-0 min-w-0 flex-1 overflow-auto bg-surface"
         >
-          <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-3">
+          <div className="mx-auto flex flex-col gap-3 p-3" style={{ width: `${zoom * 100}%`, maxWidth: `${56 * zoom}rem` }}>
             {Array.from({ length: pdf.numPages }, (_, index) => {
               const num = index + 1
               return (
@@ -440,6 +511,7 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
                   pdf={pdf}
                   number={num}
                   lazy
+                  ratio={ratios[index]}
                   rotation={rotation}
                   strokes={annots[String(num)] ?? []}
                   annotating={annotating}
@@ -448,7 +520,6 @@ export default function PdfView({ url, project, path, canEdit = false, initialPa
                   width={tool === 'highlighter' ? 0.022 : 0.004}
                   onAddStroke={addStroke}
                   onEraseStroke={eraseStroke}
-                  onVisible={setPage}
                 />
               )
             })}

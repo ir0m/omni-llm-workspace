@@ -4,7 +4,7 @@ import { ArrowRight, CheckSquare, ChevronRight, ChevronsDownUp, Columns2, CopyPl
 import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectSearchResult } from '../api'
 import NoteMarkdown from './NoteMarkdown'
 import Tree, { FILE_DRAG, type Entry } from './Tree'
-import { Menu, MenuItem, MenuLine, shortName, type Point } from './ui'
+import { below, Menu, MenuItem, MenuLine, shortName, type Point } from './ui'
 import { closeFolders, filesChanged, folderMoved, reveal, setFolderOpen, useFilesVersion } from '../treeState'
 import { extractOutline, type EditorSelection } from './Editor'
 import { emptyInkSvg, isInkNote, renderInkToPng } from './InkNote'
@@ -766,7 +766,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
           </div>
 
           {sideTab === 'outline' ? (
-            <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
+            <div className="scroll-stable min-h-0 flex-1 overflow-y-auto p-2 text-xs">
               {outline.length === 0 ? <p className="p-2 text-muted">見出し・シンボルはありません</p>
                 : <ul className="space-y-0.5">
                   {outline.map((item, idx) => (
@@ -788,12 +788,8 @@ export default function DocsView({ project, path, jump: target, width, visible, 
                 <button onClick={() => void createInkNote()} className={icon} aria-label="新しい手書きノート" title="新しい手書きノート（.ink.svg）"><PenTool className="size-4" aria-hidden /></button>
                 <button onClick={() => setForm({ kind: 'folder', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいフォルダ" title="新しいフォルダ"><FolderPlus className="size-4" aria-hidden /></button>
                 <button onClick={() => uploadInput.current?.click()} disabled={uploading} className={icon} aria-label="ファイルをアップロード" title="ファイルをアップロード"><Upload className="size-4" aria-hidden /></button>
-                <span className="mx-1 h-4 w-px bg-border" aria-hidden />
-                <button onClick={() => { if (path) duplicate({ path, folder: false }) }} disabled={!path || !!folder} className={icon} aria-label="複製" title="ファイルを複製"><CopyPlus className="size-4" aria-hidden /></button>
-                <button onClick={() => rename(current[0])} disabled={!folder && !path} className={icon}
-                  aria-label={folder ? 'フォルダを改名・移動' : '改名・移動'} title={folder ? `フォルダ「${folder}」を改名・移動` : '改名・移動'}><Pencil className="size-4" aria-hidden /></button>
-                <button onClick={() => void remove(current)} disabled={!folder && !path} className={icon}
-                  aria-label={folder ? 'フォルダを削除' : '削除'} title={folder ? `フォルダ「${folder}」を削除` : '削除'}><Trash2 className="size-4" aria-hidden /></button>
+                <button onClick={(event) => setMenu({ entry: current[0], at: below(event.currentTarget) })} disabled={!folder && !path} className={`${icon} ml-auto`} aria-haspopup="menu"
+                  aria-label={folder ? '選択中のフォルダの操作' : '選択中のファイルの操作'} title={folder ?? path ?? undefined}><MoreHorizontal className="size-4" aria-hidden /></button>
             </div>}
             <div className="space-y-1.5 border-b border-border p-2">
               <div className="-my-0.5 flex items-center">
@@ -825,7 +821,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
                 ))}
                 {!searchResults.length && !codeSearch?.files.length && !codeSearch?.matches.length && <li className="text-muted">一致するファイル・ノートがありません</li>}
               </ul>}
-              {path && <details open><summary className="cursor-pointer text-xs text-muted">バックリンク（{backlinks.length}）</summary>
+              {path && backlinks.length > 0 && <details open><summary className="cursor-pointer text-xs text-muted">バックリンク（{backlinks.length}）</summary>
                 <ul aria-label="バックリンク" className="max-h-32 overflow-auto text-xs">{backlinks.map((item) => <li key={item.path}>
                   <button className="truncate text-accent" onClick={() => open(item.path)}>{item.path}</button>
                 </li>)}</ul>
@@ -851,7 +847,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
               {canEdit && <button onClick={() => void remove(selected)} disabled={!checked.size} className={icon} aria-label="選択した項目を削除" title="削除"><Trash2 className="size-4" aria-hidden /></button>}
               <button onClick={uncheck} className={icon} aria-label="選択をやめる" title="選択をやめる"><X className="size-4" aria-hidden /></button>
             </div>}
-            <div ref={list} className="min-h-0 flex-1 overflow-y-auto py-1"
+            <div ref={list} className="scroll-stable min-h-0 flex-1 overflow-y-auto py-1"
               onDragOver={(event) => { if (canEdit && (event.dataTransfer.types.includes(FILE_DRAG) || event.dataTransfer.types.includes('Files'))) event.preventDefault() }}
               onDrop={(event) => { if (canEdit) { event.preventDefault(); dropped(event.dataTransfer, '') } }}>
               <Tree project={project} path="" depth={0} version={listVersion} selected={folder ?? path} onSelect={choose} onFolder={setFolder} showHidden={showHidden}
@@ -890,7 +886,7 @@ export default function DocsView({ project, path, jump: target, width, visible, 
           {hasPreview && shown === 'split' && <Resizer label="プレビューの幅" edge="left" width={previewSize.width} limits={PREVIEW}
             others={sideWidth + (treeOpen ? tree.width : 0)} onChange={previewSize.setWidth} onReset={previewSize.reset} />}
           {hasPreview && <div aria-label="プレビュー" tabIndex={0} style={widthVar('preview', previewSize.width)}
-            className={`min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-border ${roomy && shown === 'split' ? 'border-l' : ''} ${compiled ? 'bg-surface' : svg ? '' : 'p-4'} ${shown === 'edit' ? 'hidden' : shown === 'split' ? 'flex w-[var(--preview-w)] flex-none' : 'flex'}`}>
+            className={`scroll-stable min-h-0 min-w-0 flex-1 flex-col overflow-y-auto border-border ${roomy && shown === 'split' ? 'border-l' : ''} ${compiled ? 'bg-surface' : svg ? '' : 'p-4'} ${shown === 'edit' ? 'hidden' : shown === 'split' ? 'flex w-[var(--preview-w)] flex-none' : 'flex'}`}>
             {svg ? <Suspense fallback={<p className="p-4 text-sm text-muted">読み込み中…</p>}>
               <ImageView src={loaded.truncated ? api.imageUrl(project, loaded.path, version) : svgUrl ?? ''} name={loaded.path} vector openable={loaded.truncated} />
             </Suspense> : compiled ? <>

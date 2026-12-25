@@ -90,7 +90,7 @@ function Embed({ target, label, context }: { target: string; label: string; cont
     {recursive ? <p className="text-xs text-muted">循環参照、または埋め込みの深さの上限です</p>
       : error ? <p className="text-xs text-danger">{error}</p>
       : markdown ? text !== null ? <NoteMarkdown {...context} path={path} text={noteSection(text, fragment)} trail={[...trail, path]} /> : <p>読み込み中…</p>
-      : /\.pdf$/i.test(path) ? <div className="max-h-96 overflow-auto"><Suspense fallback={null}><PdfView url={api.pdfUrl(context.project, path, context.version)} /></Suspense></div> : <p className="text-xs text-muted">上のリンクから開けます</p>}
+      : /\.pdf$/i.test(path) ? <div className="mt-2 flex h-96 flex-col overflow-hidden rounded border border-border"><Suspense fallback={null}><PdfView url={api.pdfUrl(context.project, path, context.version)} /></Suspense></div> : <p className="text-xs text-muted">上のリンクから開けます</p>}
   </section>
 }
 
