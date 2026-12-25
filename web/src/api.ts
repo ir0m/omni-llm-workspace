@@ -308,7 +308,8 @@ export type InboxApproval = InboxRun & {
   workflow_id?: string; workflow_kind?: WorkflowKind; node_id?: string; place?: string; task?: number | null; gate_prompt?: string
   gate_options?: ('approve' | 'revise' | 'reject')[]
 }
-export type Inbox = { approvals: InboxApproval[]; working: InboxRun[] }
+export type InboxGraph = { workflow_id: string; title: string; project: string }
+export type Inbox = { approvals: InboxApproval[]; working: InboxRun[]; graphs: InboxGraph[] }
 
 export type VerifyContract = { command: string; timeout: number; rubric_path?: string | null }
 export type VerifyContractResponse = { enabled: boolean; contract: VerifyContract | null; suggested: VerifyContract | null }

@@ -7,10 +7,14 @@ export function askToNotify() {
   if (supported() && Notification.permission === 'default') Notification.requestPermission().catch(() => undefined)
 }
 
-export function notify(title: string, body: string) {
-  if (!supported() || Notification.permission !== 'granted' || !document.hidden) return
+export const canNotify = () => supported() && Notification.permission === 'granted'
+
+/** `tag`: a later notification with the same one takes its place, also from another window of the app */
+export function notify(title: string, body: string, tag = 'omni-llm-workspace', onClick?: () => void) {
+  if (!canNotify() || !document.hidden) return
   try {
-    new Notification(title, { body, tag: 'omni-llm-workspace' })
+    const shown = new Notification(title, { body, tag })
+    if (onClick) shown.onclick = () => { window.focus(); shown.close(); onClick() }
   } catch {
     /* some mobile browsers only allow notifications from a service worker */
   }

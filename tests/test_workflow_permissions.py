@@ -395,3 +395,38 @@ def test_an_agent_that_can_read_gets_the_tools_instead_of_the_text(make):
         run = start(client, "plan-code-review", planner={"provider": "planner", "model": "m1"})
         status(client, run, "waiting_approval")
         assert reader.reads == ("chat", True) and "ファイル一覧" not in reader.prompts[0] and "読めます" in reader.prompts[0]
+
+
+class Committer(Worker):
+    """Changes tracked files, a secret among them, and commits what it did."""
+
+    async def run(self, turn):
+        (turn.cwd / "a.txt").write_text("COMMITTED\n")
+        (turn.cwd / "日本語.txt").write_text("NEW-COMMITTED\n")
+        (turn.cwd / "server.pem").write_text("SECRET-NEW\n")
+        for args in (["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "work"]):
+            subprocess.run(["git", "-C", str(turn.cwd), *args], check=True)
+        (turn.cwd / "b.txt").write_text("LEFT\n")
+        yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "できました"}}
+
+
+def test_the_review_sees_what_was_committed_in_the_copy_but_no_secrets(make):
+    with TestClient(make(agents={"committer": Committer()})) as client:
+        login(client)
+        run = start(client, "plan-code-review", coder={"provider": "committer", "model": "m1"}, use_worktree=True,
+                    approval_mode="auto", auto_approve=["plan_gate"])
+        waiting = status(client, run, "waiting_approval", "failed")
+        prompt = next(turn["prompt"] for turn in turns(client, run) if turn["node_id"] == "evaluator")
+        assert "+COMMITTED" in prompt and "+NEW-COMMITTED" in prompt and "LEFT" in prompt and "SECRET-NEW" not in prompt
+        assert waiting["state"]["diff_summary"]["files"] == ["a.txt", "server.pem", "日本語.txt", "b.txt"]
+
+
+def test_the_inbox_lists_a_graph_at_work(make):
+    with TestClient(make()) as client:
+        login(client)
+        run = start(client, approval_mode="ask")
+        asked(client)
+        assert client.get("/api/inbox").json()["graphs"] == [{"workflow_id": run, "title": "直す", "project": "app"}]
+        client.post(f"/api/workflows/{run}/cancel")
+        status(client, run, "cancelled")
+        until(lambda: client.get("/api/inbox").json()["graphs"], lambda graphs: not graphs)

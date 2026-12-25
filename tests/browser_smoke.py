@@ -97,6 +97,19 @@ def swipe(page, selector: str, start: int, end: int) -> None:
     }""", [selector, start, end])
 
 
+def hide(page, hidden: bool) -> None:
+    """As if the user looked at another window; what the page notifies about is kept in window.notified."""
+    page.evaluate("""(hidden) => {
+      window.notified ??= []
+      window.Notification = class { static permission = 'granted'; constructor(title, options) { window.notified.push([title, options.body, options.tag, this]) } close() {} }
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    }""", hidden)
+
+
+def notified(page) -> list[str]:
+    return page.evaluate("(window.notified ?? []).map(([title]) => title)")
+
+
 def sign_in(page, base: str):
     """Logs in and returns the sidebar, its tab list, and a way to find a tab by its title."""
     page.goto(base)
@@ -273,6 +286,7 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     expect(alert).to_be_visible(timeout=10000)
     alert.click()
     gate.get_by_role("button", name="承認して続ける").click()
+    hide(page, True)
     # Commands wait for an answer here, with the work so far below
     command = page.get_by_text("承認が必要です · 実装と検証 がコマンドを実行します").filter(visible=True)
     expect(command).to_be_visible(timeout=15000)
@@ -283,6 +297,9 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     now = page.get_by_role("region", name="いまの動き").filter(visible=True)
     expect(now).to_contain_text("あなたの判断を待っています")
     page.screenshot(path=str(artifacts / "graph-ask.png"))
+    page.wait_for_function("window.notified.length > 0", timeout=12000)
+    hide(page, False)
+    assert notified(page) == ["承認が必要です"], notified(page)
     button(page, "許可").click()
     final = page.get_by_role("region", name="実装結果の最終確認")
     expect(final).to_be_visible(timeout=20000)
@@ -303,7 +320,16 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     button(page, "権限を変更").click()
     page.get_by_role("checkbox", name="最終確認", exact=False).filter(visible=True).check()
     expect(final).to_contain_text("自動では承認しませんでした")
+    hide(page, True)
     final.get_by_role("button", name="承認して続ける").click()
+    expect(page.get_by_role("status").filter(has_text="完了", visible=True)).to_be_visible(timeout=10000)
+    page.wait_for_function("window.notified.length > 1", timeout=12000)
+    page.wait_for_timeout(300)
+    assert notified(page) == ["承認が必要です", "グラフが完了しました"], notified(page)
+    hide(page, False)
+    page.keyboard.press("Alt+w")
+    expect(tab("グラフ")).to_have_count(0)
+    page.evaluate("window.notified.at(-1)[3].onclick()")  # opens the run again
     expect(page.get_by_role("status").filter(has_text="完了", visible=True)).to_be_visible(timeout=10000)
     expect(now).to_have_count(0)
     page.once("dialog", lambda dialog: dialog.accept())

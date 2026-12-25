@@ -5,7 +5,7 @@ import pytest
 from .conftest import FakeProvider, read_events
 from .test_agents import FREE, code_client, follow  # noqa: F401  (code_client is a fixture)
 
-EMPTY = {"approvals": [], "working": []}
+EMPTY = {"approvals": [], "working": [], "graphs": []}
 
 
 @pytest.fixture

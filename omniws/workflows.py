@@ -445,10 +445,12 @@ class AppWorkflowRuntime:
         return git_state_hash(project_path(self.state.settings.omni_projects_dir, project).resolve())
 
     async def git_diff_summary(self, project: str, *, max_chars: int = 8000) -> dict[str, Any]:
-        cwd = project_path(self.state.settings.omni_projects_dir, project).resolve()
+        """Everything a graph changed in a folder: in a copy also what was committed there since it was made."""
+        settings = self.state.settings
+        cwd = project_path(settings.omni_projects_dir, project).resolve()
 
         def read_diff() -> dict[str, Any]:
-            def run_git(*args: str) -> str:
+            def run_git(*args: str) -> str | None:
                 proc = subprocess.run(
                     ["git", "-C", str(cwd), *args],
                     stdout=subprocess.PIPE,
@@ -456,22 +458,30 @@ class AppWorkflowRuntime:
                     check=False,
                     timeout=15,
                 )
-                return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
+                return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else None
 
-            status = run_git("status", "--short").strip()
-            files = [line[3:].strip() for line in status.splitlines() if len(line) > 3]
-            diff = run_git("diff", "HEAD", "--no-ext-diff", "--no-textconv")
-            if not diff:
-                diff = run_git("diff", "--no-ext-diff", "--no-textconv")
+            with self.state.sessions() as session:
+                row = session.get(AppSetting, WORKTREE_PREFIX + project)
+                base = str(row.value["base"]) if row is not None else "HEAD"
+            if run_git("rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}") is None:
+                base = (run_git("hash-object", "-t", "tree", "/dev/null") or "").strip()  # no commit yet: all of it is new
+            options = ("--relative", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames")
+            fields = (run_git("diff", *options, "--name-status", "-z", base, "--") or "").split("\0")
+            changed = list(zip(fields[1::2], fields[::2], strict=False))
+            new = [path for path in (run_git("ls-files", "--others", "--exclude-standard", "-z") or "").split("\0") if path]
+            status = "\n".join([*(f"{kind} {path}" for path, kind in changed), *(f"?? {path}" for path in new)])
+            # Secrets are named, but what they hold goes to no model
+            secret = [f":(exclude,literal){path}" for path, _kind in changed if policy.sensitive_path(path, cwd, settings)]
+            diff = run_git("diff", *options, base, "--", ".", *secret) or ""
             # New files are not in the diff: a review has to see them too
-            for path in project_context.files(cwd, self.state.settings, "--others"):
+            for path in project_context.files(cwd, settings, "--others"):
                 if len(diff) > max_chars:
                     break
-                content = project_context.text(cwd, path, self.state.settings)
+                content = project_context.text(cwd, path, settings)
                 diff += f"\n新規ファイル: {path}\n" + (content if content is not None else "（内容は表示できません）") + "\n"
             if len(diff) > max_chars:
                 diff = diff[:max_chars] + "\n... (diff truncated)"
-            return {"status": status, "files": files, "diff": diff}
+            return {"status": status, "files": [path for path, _kind in changed] + new, "diff": diff}
 
         return await asyncio.to_thread(read_diff)
 
@@ -747,6 +757,10 @@ class WorkflowManager:
     def active(self, workflow_id: str) -> bool:
         task = self.tasks.get(workflow_id)
         return task is not None and not task.done()
+
+    def working(self) -> list[dict[str, Any]]:
+        return [{"workflow_id": workflow_id, "title": config.get("title") or "", "project": config.get("project")}
+                for workflow_id, config in list(self.configs.items()) if self.active(workflow_id)]
 
     def busy_in(self, *projects: str) -> bool:
         """Whether a graph is at work on one of these projects (its copies are made while it runs)."""

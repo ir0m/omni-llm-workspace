@@ -339,7 +339,7 @@ def test_workflow_api_inbox_gate_and_server_restart_durability(tmp_path):
         assert res2.status_code == 200
         final = _wait_workflow(client2, wf_id, {"complete", "failed"})
         assert final["status"] == "complete"
-        assert client2.get("/api/inbox").json() == {"approvals": [], "working": []}
+        assert client2.get("/api/inbox").json() == {"approvals": [], "working": [], "graphs": []}
 
 
 def test_interrupted_workflow_can_resume_and_waiting_can_cancel(tmp_path):

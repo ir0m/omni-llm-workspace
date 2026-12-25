@@ -6,6 +6,7 @@ import {
   type WorkflowRun, type WorkflowStep, type Worktree, type WorktreeResult,
 } from '../api'
 import type { Shell } from '../shell'
+import { askToNotify } from '../notify'
 import DiffView from './DiffView'
 import { startTarget, usable } from './ExecutorPicker'
 import ApprovalCard from './ApprovalCard'
@@ -205,6 +206,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
 
   async function start() {
     if (!ready || !coderChoice || busy) return
+    askToNotify()
     setBusy(true)
     setError(null)
     try {

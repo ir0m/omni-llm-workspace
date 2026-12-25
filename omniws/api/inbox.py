@@ -1,4 +1,5 @@
-"""What is waiting for the user across all conversations: agents asking for approval, and agents at work.
+"""What is waiting for the user across all conversations: agents asking for approval, and agents
+and graphs at work.
 
 The AI sidebar reads this; it only looks at runs in memory, so it is cheap to poll.
 """
@@ -47,6 +48,7 @@ async def inbox(request: Request):
             working.append(about)
 
     workflows_mgr = getattr(state, "workflows", None)
+    graphs = workflows_mgr.working() if workflows_mgr is not None else []
     if workflows_mgr is not None:
         for request_id, item in list(workflows_mgr.pending.items()):
             asked = item.request
@@ -80,4 +82,4 @@ async def inbox(request: Request):
                 "gate_prompt": str(gate.get("prompt") or ""),
                 "gate_options": list(gate.get("options") or ["approve", "revise", "reject"]),
             })
-    return {"approvals": approvals, "working": working}
+    return {"approvals": approvals, "working": working, "graphs": graphs}

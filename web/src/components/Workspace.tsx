@@ -6,7 +6,8 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Undo2, X } from 'lucide-react'
-import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Executor, type Inbox, type InboxApproval, type ProjectList } from '../api'
+import { canNotify, notify as sendNotification } from '../notify'
+import { api, ApiError, type AiContextPack, type AppConfig, type Conversation, type Executor, type Inbox, type InboxApproval, type InboxGraph, type ProjectList } from '../api'
 import { useBackClose } from '../backClose'
 import type { DocsTarget } from '../fileLinks'
 import { SIDEBAR, useWidth } from '../resize'
@@ -122,9 +123,30 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   const runningNow = useRef<string | null>(null)
   const listed = useRef(conversations)
   listed.current = conversations
+  // Graphs go on for long: tell when one needs the user or is over. The first look only learns what is there.
+  const graphsSeen = useRef<{ asks: Set<string>; ids: Set<string> } | null>(null)
+  const openGraph = useRef<(project: string, id: string) => void>(() => undefined)
+  const watchGraphs = useRef((approvals: InboxApproval[], graphs: InboxGraph[]) => {
+    const asks = approvals.filter((item) => item.workflow_id)
+    const before = graphsSeen.current
+    graphsSeen.current = { asks: new Set(asks.map((item) => item.request_id)), ids: new Set([...asks.map((item) => item.workflow_id!), ...graphs.map((item) => item.workflow_id)]) }
+    if (!before || !document.hidden) return
+    for (const item of asks) {
+      if (before.asks.has(item.request_id)) continue
+      const id = item.workflow_id!
+      sendNotification(item.kind === 'workflow_gate' ? item.title : '承認が必要です', item.command ?? item.conversation_title, `omni-graph-${id}`, () => openGraph.current(item.project!, id))
+    }
+    for (const id of before.ids) {
+      if (graphsSeen.current.ids.has(id)) continue
+      api.workflow(id).then((run) => {
+        if (run.status === 'complete' || run.status === 'failed') sendNotification(run.status === 'complete' ? 'グラフが完了しました' : 'グラフが失敗しました', run.title, `omni-graph-${id}`, () => openGraph.current(run.project, id))
+      }).catch(() => { /* deleted meanwhile */ })
+    }
+  })
   const loadInbox = useCallback(async () => {
     try {
-      const { approvals, working } = await api.inbox()
+      const { approvals, working, graphs } = await api.inbox()
+      watchGraphs.current(approvals, graphs ?? [])
       // A chat in a hidden tab has no stream: this is how its reply finishing gets noticed
       // (one that waits for an approval is listed there, not under working)
       const ids = new Set([...working, ...approvals].map((item) => item.run_id))
@@ -176,7 +198,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   useEffect(() => {
     let pending = false
     const load = async () => {
-      if (pending || document.hidden) return
+      if (pending || (document.hidden && !canNotify())) return
       pending = true
       try { await loadInbox() } finally { pending = false }
     }
@@ -416,6 +438,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
   }), [conversations, projects, executors, config, approvals, open, openFile, askAi, forgetConversation, refreshConversations, refreshProjects,
     refreshExecutors, loadInbox, canDiscover, discover, discovering, openSettings, handle, notify])
 
+  openGraph.current = (project, id) => open({ kind: 'graph', project, ref: id }, 'tab')
   const openApproval = useCallback((item: InboxApproval) => {
     open(item.workflow_id ? { kind: 'graph', project: item.project, ref: item.workflow_id } : chatPlace({ id: item.conversation_id, project: item.project }), 'tab')
   }, [open])
