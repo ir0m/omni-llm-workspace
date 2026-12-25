@@ -1,12 +1,13 @@
 /** Workflows of a project: start one, watch it as a graph, decide at its gates, and take over its results. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Check, ChevronDown, FolderGit2, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, FolderGit2, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2, X } from 'lucide-react'
 import {
   api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type Trial, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
   type WorkflowRun, type WorkflowStep, type Worktree, type WorktreeResult,
 } from '../api'
 import type { Shell } from '../shell'
 import { askToNotify } from '../notify'
+import { COMMENT_LIMIT, compose, placeOf, useDraft, type Notes } from '../diffNotes'
 import DiffView from './DiffView'
 import { startTarget, usable } from './ExecutorPicker'
 import ApprovalCard from './ApprovalCard'
@@ -330,7 +331,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
 }) {
   const [picked, setPicked] = useState<string | null>(null)
   const [attempt, setAttempt] = useState<{ node: string; text: string } | null>(null)
-  const [comment, setComment] = useState('')
+  const draft = useDraft(`${run.id}:${run.step_seq}`)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [broken, setBroken] = useState(false)
@@ -372,7 +373,6 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
     setError(null)
     try {
       onChange(await action())
-      setComment('')
       shell.refreshInbox()
       void shell.refreshProjects()
     } catch (caught) {
@@ -382,9 +382,18 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       setBusy(false)
     }
   }
-  const decide = (decision: 'approve' | 'revise' | 'reject') => act(() => api.answerWorkflowGate(run.id, decision, comment.trim()), '判断を送れませんでした')
-
   const gate = run.status === 'waiting_approval' ? run.pending_gate : null
+  // Lines are commented on where the work can still go back to its author
+  const notes: Notes | undefined = gate?.node_id === 'finish_gate' && gate.options.includes('revise') ? { list: draft.notes, save: draft.save, remove: draft.remove } : undefined
+  const answer = compose(draft.comment, notes ? draft.notes : [])
+  function decide(decision: 'approve' | 'revise' | 'reject') {
+    if (decision === 'approve' && notes?.list.length && !window.confirm(`差分へのコメント ${notes.list.length} 件は送られません。承認して続けますか？`)) return
+    void act(async () => {
+      const next = await api.answerWorkflowGate(run.id, decision, decision === 'revise' ? answer : '')
+      draft.clear()
+      return next
+    }, '判断を送れませんでした')
+  }
   const asks = working(run) ? shell.approvals.filter((item) => item.workflow_id === run.id && item.kind !== 'workflow_gate') : []
   const gates = preset?.graph.nodes.filter((item) => item.role === 'human') ?? []
   const permissions = chosen ?? permissionsOf(run, shell.config)
@@ -450,17 +459,21 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       <h3 className="flex items-center gap-2 font-semibold"><ShieldAlert className="size-4.5 shrink-0 text-warn" aria-hidden />{gate.title}</h3>
       <p className="mt-1 text-sm">{gate.prompt}</p>
       {gate.preview && <div className="markdown mt-3 max-h-[50vh] [&_p]:whitespace-pre-wrap overflow-y-auto rounded-lg border border-border bg-bg p-3 text-sm"><Markdown text={gate.preview} project={run.project} projects={shell.projects} onOpenFile={(target) => shell.openFile(target, tabId)} /></div>}
-      {gate.options.includes('revise') && <textarea aria-label="直してほしいこと" rows={2} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="直してほしいこと" className={`${field} mt-3`} />}
+      {gate.options.includes('revise') && <textarea aria-label="直してほしいこと" rows={2} value={draft.comment} onChange={(event) => draft.setComment(event.target.value)} placeholder="直してほしいこと" className={`${field} mt-3`} />}
+      {!!notes?.list.length && <ul aria-label="差分へのコメント" className="mt-2 divide-y divide-border rounded-lg border border-border bg-bg text-sm">{notes.list.map((note) => <li key={placeOf(note)} className="flex items-start gap-2 px-2.5 py-1.5">
+        <span className="min-w-0 flex-1"><code className="block break-all text-xs text-muted">{placeOf(note)}</code><span className="whitespace-pre-wrap break-words">{note.text}</span></span>
+        <button onClick={() => notes.remove(note)} aria-label={`${placeOf(note)} のコメントを外す`} className="shrink-0 p-1 text-muted hover:text-danger"><X className="size-4" aria-hidden /></button></li>)}</ul>}
+      {answer.length > COMMENT_LIMIT && <p role="alert" className="mt-2 text-sm text-danger">修正の指示が長すぎます（{answer.length.toLocaleString()} / {COMMENT_LIMIT.toLocaleString()} 文字）</p>}
       <div className="mt-3 flex flex-wrap gap-2">
-        {gate.options.includes('approve') && <button disabled={busy} onClick={() => void decide('approve')} className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg disabled:opacity-50"><Check className="size-4" aria-hidden />承認して続ける</button>}
-        {gate.options.includes('revise') && <button disabled={busy || !comment.trim()} onClick={() => void decide('revise')} className="flex items-center gap-1.5 rounded-lg border border-border bg-bg px-3 py-2 text-sm disabled:opacity-40"><RotateCcw className="size-4" aria-hidden />修正を指示</button>}
-        {gate.options.includes('reject') && <button disabled={busy} onClick={() => { if (window.confirm('ここで終わりにしますか？')) void decide('reject') }} className="ml-auto rounded-lg px-3 py-2 text-sm text-danger disabled:opacity-50">却下して終える</button>}
+        {gate.options.includes('approve') && <button disabled={busy} onClick={() => decide('approve')} className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg disabled:opacity-50"><Check className="size-4" aria-hidden />承認して続ける</button>}
+        {gate.options.includes('revise') && <button disabled={busy || !answer || answer.length > COMMENT_LIMIT} onClick={() => decide('revise')} className="flex items-center gap-1.5 rounded-lg border border-border bg-bg px-3 py-2 text-sm disabled:opacity-40"><RotateCcw className="size-4" aria-hidden />修正を指示</button>}
+        {gate.options.includes('reject') && <button disabled={busy} onClick={() => { if (window.confirm('ここで終わりにしますか？')) decide('reject') }} className="ml-auto rounded-lg px-3 py-2 text-sm text-danger disabled:opacity-50">却下して終える</button>}
       </div>
     </section>}
 
-    {copies.length > 0 && !working(run) && <Copies project={run.project} only={copies} shell={shell} tabId={tabId} visible={visible} />}
+    {copies.length > 0 && !working(run) && <Copies project={run.project} only={copies} notes={notes} shell={shell} tabId={tabId} visible={visible} />}
     {!copies.length && !working(run) && gate?.node_id !== 'plan_gate' && run.steps.some((item) => item.node_id === 'coder' || item.node_id === 'coder_verify' || item.node_id === 'fanout')
-      && <FolderChanges project={run.project} version={`${run.id}:${run.step_seq}:${run.status}`} shell={shell} tabId={tabId} />}
+      && <FolderChanges project={run.project} version={`${run.id}:${run.step_seq}:${run.status}`} notes={notes} shell={shell} tabId={tabId} />}
 
     {node && <section aria-label={`${node.label} の内容`} className="mt-5">
       <h3 className="text-sm font-medium">{node.label}<span className="ml-2 font-normal text-muted">{NODE_STATE[nodeState(node.id)]}</span></h3>
@@ -519,7 +532,7 @@ function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowSte
 // --- Working copies --------------------------------------------------------------------------------------------------
 
 /** The copies of the project made for separate jobs: look at the changes, take them over, or remove the folder. */
-function Copies({ project, only, shell, tabId, visible }: { project: string; only?: string[]; shell: Shell; tabId: string; visible: boolean }) {
+function Copies({ project, only, notes, shell, tabId, visible }: { project: string; only?: string[]; notes?: Notes; shell: Shell; tabId: string; visible: boolean }) {
   const [items, setItems] = useState<Worktree[]>([])
   const [canCreate, setCanCreate] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -558,11 +571,11 @@ function Copies({ project, only, shell, tabId, visible }: { project: string; onl
       <button disabled={busy || !title.trim()} className="shrink-0 rounded-lg bg-accent px-3 text-sm text-accent-fg disabled:opacity-40">作る</button>
       <button type="button" onClick={() => setTitle(null)} className="shrink-0 px-2 text-sm text-muted">やめる</button>
     </form>}
-    <ul className="space-y-2">{shown.map((item) => <Copy key={item.name} item={item} opened={!!only} busy={busy} act={act} shell={shell} tabId={tabId} />)}</ul>
+    <ul className="space-y-2">{shown.map((item) => <Copy key={item.name} item={item} opened={!!only} notes={notes} busy={busy} act={act} shell={shell} tabId={tabId} />)}</ul>
   </section>
 }
 
-function Copy({ item, opened, busy, act, shell, tabId }: { item: Worktree; opened: boolean; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>; shell: Shell; tabId: string }) {
+function Copy({ item, opened, notes, busy, act, shell, tabId }: { item: Worktree; opened: boolean; notes?: Notes; busy: boolean; act: (action: () => Promise<unknown>) => Promise<void>; shell: Shell; tabId: string }) {
   const [result, setResult] = useState<WorktreeResult | null>(null)
   const [diff, setDiff] = useState<{ path: string; data: FileDiff } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -602,7 +615,7 @@ function Copy({ item, opened, busy, act, shell, tabId }: { item: Worktree; opene
     {result && <div className="mt-2 text-sm">
       {!files.length && <p className="text-muted">変更はありません</p>}
       {files.map((path) => <div key={path}><button onClick={() => open(path)} aria-expanded={diff?.path === path} className="break-all py-0.5 text-left text-accent hover:underline">{path}</button>
-        {diff?.path === path && <div className="max-h-96 overflow-auto rounded-lg border border-border"><DiffView diff={diff.data} /></div>}</div>)}
+        {diff?.path === path && <div className="max-h-96 overflow-auto rounded-lg border border-border"><DiffView diff={diff.data} notes={notes} /></div>}</div>)}
     </div>}
   </li>
 }

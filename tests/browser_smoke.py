@@ -112,7 +112,14 @@ def hide(page, hidden: bool) -> None:
     }""", hidden)
 
 
-def notified(page) -> list[str]:
+def notified(page, count: int) -> list[str]:
+    """What was notified about, once there is that much (the page's CSP rules out wait_for_function)."""
+    for _ in range(60):
+        titles = page.evaluate("(window.notified ?? []).map(([title]) => title)")
+        if len(titles) >= count:
+            break
+        page.wait_for_timeout(200)
+    page.wait_for_timeout(300)  # nothing comes twice
     return page.evaluate("(window.notified ?? []).map(([title]) => title)")
 
 
@@ -307,9 +314,8 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     now = page.get_by_role("region", name="いまの動き").filter(visible=True)
     expect(now).to_contain_text("あなたの判断を待っています")
     page.screenshot(path=str(artifacts / "graph-ask.png"))
-    page.wait_for_function("window.notified.length > 0", timeout=12000)
+    assert notified(page, 1) == ["承認が必要です"]
     hide(page, False)
-    assert notified(page) == ["承認が必要です"], notified(page)
     button(page, "許可").click()
     # Another agent tries the work out: it may run commands, never edit
     expect(page.get_by_text("承認が必要です · 実地確認 がコマンドを実行します").filter(visible=True)).to_be_visible(timeout=15000)
@@ -334,11 +340,38 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     expect(criteria).to_contain_text("確認できず")
     criteria.scroll_into_view_if_needed()
     page.screenshot(path=str(artifacts / "graph-review.png"))
+    # Lines of the diff are commented on, by mouse and by keyboard; the comments outlive a failed send and a reload
+    def line(number: int):
+        return changed.get_by_role("button", name=f"{number}行目にコメント", exact=False)
+    line(1).click()
+    shown(page, "この行へのコメント").press("Escape")
+    expect(line(1)).to_be_focused()
+    page.keyboard.press("Enter")
+    shown(page, "この行へのコメント").fill("挨拶は日本語で")
+    page.screenshot(path=str(artifacts / "graph-comment.png"))
+    button(page, "コメントを追加").click()
+    noted = final.get_by_role("list", name="差分へのコメント")
+    expect(noted).to_contain_text("hello.txt:1")
     page.set_viewport_size({"width": 390, "height": 844})
     page.wait_for_timeout(300)
     no_overflow(page)
+    changed.scroll_into_view_if_needed()
     page.screenshot(path=str(artifacts / "graph-mobile.png"))
     page.set_viewport_size({"width": 1440, "height": 950})
+    page.route("**/gate", lambda route: route.abort(), times=1)
+    final.get_by_role("button", name="修正を指示").click()
+    expect(page.get_by_text("判断を送れませんでした", exact=False).filter(visible=True)).to_be_visible()
+    page.reload()
+    expect(noted).to_contain_text("挨拶は日本語で")
+    final.get_by_role("button", name="修正を指示").click()
+    for step in ("実装と検証", "実地確認"):
+        expect(page.get_by_text(f"承認が必要です · {step} がコマンドを実行します").filter(visible=True)).to_be_visible(timeout=15000)
+        button(page, "許可").click()
+    expect(final).to_be_visible(timeout=20000)
+    expect(noted).to_have_count(0)
+    button(page, "実装と検証: 完了").click()
+    record.get_by_text("AI に渡した指示").last.click()
+    expect(record.get_by_text("# 利用者からの修正の指示", exact=False)).to_contain_text("- hello.txt:1\n  > hi\n  挨拶は日本語で")
     # The rest of the run can be handed over: an unclear review still stops here and says why
     button(page, "権限を変更").click()
     page.get_by_role("checkbox", name="最終確認", exact=False).filter(visible=True).check()
@@ -346,9 +379,7 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     hide(page, True)
     final.get_by_role("button", name="承認して続ける").click()
     expect(page.get_by_role("status").filter(has_text="完了", visible=True)).to_be_visible(timeout=10000)
-    page.wait_for_function("window.notified.length > 1", timeout=12000)
-    page.wait_for_timeout(300)
-    assert notified(page) == ["承認が必要です", "グラフが完了しました"], notified(page)
+    assert notified(page, 1) == ["グラフが完了しました"]
     hide(page, False)
     page.keyboard.press("Alt+w")
     expect(tab("グラフ")).to_have_count(0)

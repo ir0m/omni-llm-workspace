@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, LoaderCircle, ShieldCheck, X } from 'lucide-react'
 import { api, errorText, type ChangeStage, type FileDiff, type InboxApproval, type ProjectChanges, type WorkflowCheck, type WorkflowEntry, type WorkflowTurn } from '../api'
 import type { Shell } from '../shell'
+import type { Notes } from '../diffNotes'
 import DiffView from './DiffView'
 import { BlockList, UsageLine } from './MessageView'
 
@@ -120,7 +121,7 @@ export function NodeOutput({ node, entries, tasks, shell, tabId }: { node: strin
 }
 
 /** The uncommitted changes of a folder, each with its diff. */
-export function FolderChanges({ project, version, shell, tabId }: { project: string; version: string; shell: Shell; tabId: string }) {
+export function FolderChanges({ project, version, notes, shell, tabId }: { project: string; version: string; notes?: Notes; shell: Shell; tabId: string }) {
   const [changes, setChanges] = useState<ProjectChanges | null>(null)
   const [open, setOpen] = useState<{ path: string; stage: ChangeStage; diff: FileDiff | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -146,7 +147,7 @@ export function FolderChanges({ project, version, shell, tabId }: { project: str
       <button onClick={() => toggle(path, stage)} aria-expanded={open?.path === path && open.stage === stage} className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-raised/60">
         <ChevronRight className={`size-3.5 shrink-0 text-muted ${open?.path === path && open.stage === stage ? 'rotate-90' : ''}`} aria-hidden /><span className="min-w-0 flex-1 break-all">{path}</span>
         {stage === 'untracked' && <span className="shrink-0 text-xs text-ok">新規</span>}</button>
-      {open?.path === path && open.stage === stage && open.diff && <div className="max-h-96 overflow-auto border-t border-border"><DiffView diff={open.diff} /></div>}
+      {open?.path === path && open.stage === stage && open.diff && <div className="max-h-96 overflow-auto border-t border-border"><DiffView diff={open.diff} notes={notes} /></div>}
     </li>)}{!files.length && <li className="px-3 py-2 text-muted">変更はありません</li>}</ul>
   </section>
 }
