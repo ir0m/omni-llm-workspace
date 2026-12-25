@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, ChevronDown, FolderGit2, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import {
-  api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
+  api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type Trial, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
   type WorkflowRun, type WorkflowStep, type Worktree, type WorktreeResult,
 } from '../api'
 import type { Shell } from '../shell'
@@ -164,6 +164,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const [coder, setCoder] = useState('')
   const [reviewer, setReviewer] = useState('')
   const [planner, setPlanner] = useState('')
+  const [verifier, setVerifier] = useState<string | null>(null)
   const [command, setCommand] = useState('')
   const [contract, setContract] = useState<VerifyContractResponse | null>(null)
   const [attempts, setAttempts] = useState(3)
@@ -197,6 +198,10 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const coderChoice = coders.find((item) => item.key === coder) ?? coders[0]
   // A review by another model finds more
   const reviewerChoice = reviewers.find((item) => item.key === reviewer) ?? reviewers.find((item) => item.executor.id !== coderChoice?.executor.id) ?? reviewers[0]
+  // It runs commands, so it takes a model that can work in Code; another one than the author's looks with fresh eyes
+  const canTry = !!preset?.supports_evaluator && !!shell.config?.allow_shell
+  const verifierChoice = !canTry || verifier === '' ? undefined
+    : coders.find((item) => item.key === verifier) ?? coders.find((item) => item.executor.id !== coderChoice?.executor.id) ?? coderChoice
   const useCopy = canCopy && (copy ?? !!preset?.default_worktree)
   const parallel = !!preset?.supports_tasks
   const work = tasks.map((task) => task.trim()).filter(Boolean)
@@ -224,7 +229,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       onStarted(await api.createWorkflow({
         kind, project, goal: goal.trim(), tasks: parallel ? work : [], coder: coderChoice.target,
         planner: plannerChoice?.target ?? null,
-        evaluator: preset!.supports_evaluator ? reviewerChoice!.target : null,
+        evaluator: preset!.supports_evaluator ? reviewerChoice!.target : null, verifier: verifierChoice?.target ?? null,
         rubric_path: preset!.supports_evaluator ? rubric.trim() : null, review_parts: !!preset!.supports_evaluator && parts,
         verify_command: verify || null, max_attempts: attempts, use_worktree: useCopy,
         approval_mode: permissions.approval_mode, auto_approve: permissions.auto_approve.filter((id) => gates.some((gate) => gate.id === id)), allow_rules: permissions.allow_rules,
@@ -268,6 +273,9 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       <label className="block text-xs text-muted">実装
         <select aria-label="実装するモデル" value={coderChoice?.key ?? ''} onChange={(event) => setCoder(event.target.value)} className={`${field} mt-1 text-fg`}>
           {!coders.length && <option value="">使えるモデルがありません</option>}{coders.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+      {preset?.supports_evaluator && <label className="block text-xs text-muted">実地確認
+        <select aria-label="実地確認するモデル" value={verifierChoice?.key ?? ''} disabled={!canTry} onChange={(event) => setVerifier(event.target.value)} className={`${field} mt-1 text-fg disabled:opacity-50`}>
+          <option value="">{canTry ? '使わない' : '使えません（コマンドの実行が許可されていません）'}</option>{coders.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
       {preset?.supports_evaluator && <label className="block text-xs text-muted">レビュー
         <select aria-label="レビューするモデル" value={reviewerChoice?.key ?? ''} onChange={(event) => setReviewer(event.target.value)} className={`${field} mt-1 text-fg`}>
           {reviewers.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>}
@@ -395,7 +403,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
   const check = typeof run.config.verify_command === 'string' ? run.config.verify_command : null
   const target = (key: string) => run.config[key] as { provider: string; model: string } | null | undefined
   const reviewed = run.kind === 'plan-code-review'
-  const models = ([[reviewed && '計画', target('planner') ?? target('coder')], ['実装', target('coder')], [reviewed && 'レビュー', target('evaluator') ?? target('coder')]] as const)
+  const models = ([[reviewed && '計画', target('planner') ?? target('coder')], ['実装', target('coder')], [reviewed && '実地確認', target('verifier')], [reviewed && 'レビュー', target('evaluator') ?? target('coder')]] as const)
     .flatMap(([label, value]) => label && value ? [`${label}: ${modelName(shell, value.provider, value.model)}`] : [])
   const place = copies.length ? copies.join('、') : run.config.use_worktree ? '作業コピー' : run.project
   const checking = attempt?.node === run.current_node && attempt.text.includes('チェック中')
@@ -477,6 +485,7 @@ function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowSte
   const loop = recorded ? undefined : (patch.coder_result ?? patch.verify_loop) as LoopResult | undefined
   const review = patch.evaluation as Evaluation | undefined
   const parts = patch.fanout_results as { index: number; task: string; ok: boolean; summary?: string; changed_files?: string[] }[] | undefined
+  const trial = patch.trial as Trial | undefined
   if (recorded && patch.plan) return null
   const prose = [patch.plan, patch.aggregate_report, loop?.text].filter((text): text is string => typeof text === 'string' && !!text.trim())
   if (!step.summary && !prose.length && !loop && !review && !parts) return null
@@ -489,6 +498,13 @@ function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowSte
       <details><summary className="cursor-pointer">{item.attempt}回目: <span className={item.verify?.ok ? 'text-ok' : 'text-danger'}>
         {item.verify ? item.verify.ok ? 'チェックに通りました' : item.verify.timed_out ? 'チェックが時間切れ' : `チェックに失敗（終了コード ${item.verify.exit_code}）` : item.turn_error ?? '実装が止まりました'}</span></summary>
         {item.verify?.error_excerpt && <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-2 font-mono text-xs">{item.verify.error_excerpt}</pre>}</details></li>)}</ol>}
+    {trial && <>
+      {[trial.summary, trial.reason].filter((text) => text && !step.summary.includes(text)).map((text) => <p key={text} className="mt-1 whitespace-pre-wrap">{text}</p>)}
+      {!!trial.tried.length && <ul aria-label="試したこと" className="mt-2 divide-y divide-border rounded-lg border border-border">{trial.tried.map((item, index) => <li key={index} className="px-2.5 py-1.5">
+        <p className="flex gap-2"><span className="min-w-0 flex-1 break-words">{item.what}</span><span className={`shrink-0 ${item.ok ? 'text-ok' : 'text-danger'}`}>{item.ok ? '問題なし' : '問題あり'}</span></p>
+        {item.result && <p className="whitespace-pre-wrap break-words text-xs text-muted">{item.result}</p>}</li>)}</ul>}
+      {!!trial.issues.length && <ul className="mt-1 list-disc pl-5">{trial.issues.map((issue, index) => <li key={index} className="break-words">{issue}</li>)}</ul>}
+      <p className="mt-2 text-xs text-muted">実行したコマンド: {trial.commands.length}件{!!trial.steps?.length && ` · 確認手順: ${trial.steps.join('、')}`}</p></>}
     {review && <>{review.summary && !step.summary.includes(review.summary) && <p className="mt-1 whitespace-pre-wrap">{review.summary}</p>}
       {!!review.criteria?.length && <ul aria-label="基準ごとの結果" className="mt-2 divide-y divide-border rounded-lg border border-border">{review.criteria.map((item) => <li key={item.id} className="px-2.5 py-1.5">
         <p className="flex gap-2"><span className="min-w-0 flex-1">{CRITERIA[item.id] ?? item.id}</span><span className={`shrink-0 ${VERDICT[item.verdict].tone}`}>{VERDICT[item.verdict].text}</span></p>

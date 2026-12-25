@@ -9,7 +9,7 @@ const LEVELS: { id: ApprovalMode; label: string; about: string }[] = [
   { id: 'auto', label: '全自動', about: '編集もコマンドも確認なし' },
 ]
 const CONDITION: Record<string, string> = {
-  plan_gate: '計画ができたら、すぐ実装へ進む', finish_gate: 'レビューに合格したときだけ。それ以外は止まる',
+  plan_gate: '計画ができたら、すぐ実装へ進む', finish_gate: '実地確認（使う場合）とレビューに合格したときだけ。それ以外は止まる',
 }
 const FANOUT = 'すべて成功し、変更の重なりがないときだけ。それ以外は止まる'
 

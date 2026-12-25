@@ -40,7 +40,7 @@ PRESET_CATALOG: list[dict[str, Any]] = [
     {
         "kind": "plan-code-review",
         "name": "計画 → 実装 → レビュー",
-        "description": "先に計画を見せ、承認したら実装します。別のモデルが差分を確認し、最後にあなたが確かめます。",
+        "description": "先に計画を見せ、承認したら実装します。別のモデルが動かして確かめ、差分を確認し、最後にあなたが確かめます。",
         "best_for": "機能の追加・大きめの変更",
         "supports_evaluator": True,
         "supports_tasks": False,
@@ -52,6 +52,7 @@ PRESET_CATALOG: list[dict[str, Any]] = [
                 _node("plan_gate", "計画の承認", "human", "計画を読んで、進めるか直すかを決めます"),
                 _node("worktree", "作業場所", "system", "作業するフォルダを用意します"),
                 _node("coder", "実装と検証", "ai", "計画どおりに実装し、検証コマンドが通るまで直します", loop=True),
+                _node("verifier", "実地確認", "ai", "実際に動かして、壊れないかを試します"),
                 _node("evaluator", "レビュー", "ai", "別のモデルが差分を確認します"),
                 _node("finish_gate", "最終確認", "human", "結果を見て、完了か追加修正かを決めます"),
             ],
@@ -60,7 +61,9 @@ PRESET_CATALOG: list[dict[str, Any]] = [
                 {"from": "plan_gate", "to": "planner", "label": "計画を直す"},
                 {"from": "plan_gate", "to": "worktree", "label": ""},
                 {"from": "worktree", "to": "coder", "label": ""},
-                {"from": "coder", "to": "evaluator", "label": ""},
+                {"from": "coder", "to": "verifier", "label": ""},
+                {"from": "verifier", "to": "coder", "label": "不合格"},
+                {"from": "verifier", "to": "evaluator", "label": ""},
                 {"from": "evaluator", "to": "coder", "label": "要修正"},
                 {"from": "evaluator", "to": "finish_gate", "label": ""},
                 {"from": "finish_gate", "to": "coder", "label": "追加修正"},
@@ -139,6 +142,8 @@ class WorkflowRuntime(Protocol):
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]: ...
 
     async def read_text(self, project: str, path: str) -> str | None: ...
+
+    async def verify_steps(self, project: str, files: list[str]) -> list[tuple[str, str]]: ...
 
 
 EMPTY_PLAN = ("前回は返答の本文が空でした。ファイルを読めない場合も、分かる範囲の計画と、確認が必要な前提を、"
@@ -237,6 +242,36 @@ def merge_reviews(parts: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
         refused=any(part["verdict"] == "revise" for _name, part in parts),
         unclear=any(part.get("unclear") for _name, part in parts),
     )
+
+
+TRIAL_TEXT = {"pass": "合格", "revise": "問題あり", "unclear": "確認できず"}
+
+
+def parse_trial(text: str, commands: list[str], changed: str) -> dict[str, Any]:
+    """The outcome of trying the work out. A pass has to be backed by the record: something ran, and nothing was changed."""
+    obj = next((item for item in _json_objects(text) if item.get("verdict") in TRIAL_TEXT), None)
+    tried = [{"what": str(item.get("what") or "").strip()[:500], "result": str(item.get("result") or "").strip()[:1000], "ok": item.get("ok") is True}
+             for item in ((obj or {}).get("tried") or []) if isinstance(item, dict)] if isinstance((obj or {}).get("tried") or [], list) else []
+    issues = _texts((obj or {}).get("issues"))
+    trial: dict[str, Any] = {
+        "verdict": obj["verdict"] if obj else "unclear",
+        "summary": str((obj or {}).get("summary") or "").strip() or text.strip()[:600],
+        "tried": tried[:30],
+        "issues": issues,
+        "commands": [command[:300] for command in commands[:50]],
+        "reason": "",
+    }
+    if trial["verdict"] == "pass" and (issues or any(not item["ok"] for item in tried)):
+        trial["verdict"] = "revise"
+    if trial["verdict"] == "revise":
+        if changed:
+            trial["reason"] = changed
+        return trial
+    trial["reason"] = ("確認の結果を読み取れませんでした" if obj is None else "コマンドを1つも実行していません" if not commands
+                       else changed or ("動かして確かめられませんでした" if trial["verdict"] == "unclear" else ""))
+    if trial["reason"]:
+        trial["verdict"] = "unclear"
+    return trial
 
 
 def _automatic(ctx: NodeContext) -> bool:
@@ -500,7 +535,8 @@ def build_plan_code_review_graph(
         review_feedback = str(ctx.state.get("review_feedback") or "").strip()
         lines = [f"# 目標\n{goal}", "", f"# 承認された計画\n{plan}"]
         if review_feedback:
-            lines.extend(["", "# 別モデルレビューからの修正指摘", review_feedback, "", "指摘事項を修正し、検証を通してください。"])
+            source = {"verifier": "実地確認で見つかった問題", "user": "利用者からの修正の指示"}.get(ctx.state.get("feedback_from"), "別モデルレビューからの修正指摘")
+            lines.extend(["", f"# {source}", review_feedback, "", "指摘事項を修正し、検証を通してください。"])
         else:
             lines.extend(["", "計画に従って実装し、必要なテストを追加してください。"])
 
@@ -523,12 +559,72 @@ def build_plan_code_review_graph(
             )
         return NodeResult(status="ok", state_patch={"coder_result": detail, "review_feedback": ""}, summary=summary, usage=usage)
 
+    async def verifier(ctx: NodeContext) -> NodeResult:
+        target = ModelTarget.from_dict(ctx.config.get("verifier"))
+        if target is None:  # not wanted, or a run from before this step existed
+            return NodeResult(status="ok", summary="実地確認なし")
+        project = str(ctx.state.get("work_project") or ctx.config["project"])
+        trial_round = int(ctx.state.get("trial_round") or 0) + 1
+        diff_info = await runtime.git_diff_summary(project, max_chars=2000)
+        files = list(diff_info.get("files") or [])
+        # From the source project: the copy's may have been changed by the work under test
+        steps = await runtime.verify_steps(str(ctx.config["project"]), files)
+        shape = {"verdict": "pass・revise・unclear のどれか", "summary": "要約", "issues": ["問題と再現手順"],
+                 "tried": [{"what": "試したこと", "result": "実際の結果", "ok": True}]}
+        prompt = "\n".join([
+            "あなたは実装とは別の、動作確認の担当です。変更されたものを実際に動かして、頼まれたとおりに動くか、壊れないかを確かめてください。",
+            "- ファイルは編集しないでください（編集は拒否されます）。直すのは別の担当です。",
+            "- まず普通の使い方を確かめ、続けて壊そうとしてください: 空・巨大・異常な入力、途中での中止、同じ操作の繰り返しなど、この変更に合うもの。",
+            "- サーバーを動かすときは空いているポートと一時フォルダを使い、起動したものは最後にすべて止めてください。",
+            "- 実行していないことを、確かめたと書かないでください。許可や環境の都合で動かせなければ、verdict を unclear にして理由を summary に書いてください。",
+            "",
+            *(f"# このプロジェクトの確認手順（{path}）\n{text}\n" for path, text in steps),
+            f"# 目標\n{ctx.config.get('goal') or ''}",
+            "",
+            f"# 計画\n{ctx.state.get('plan') or ''}",
+            "",
+            f"# 変更ファイル一覧\n{diff_info.get('status') or '(変更なし)'}",
+            "",
+            "最後に、必ず次の JSON 形式で結果を書いてください:",
+            f"```json\n{json.dumps(shape, ensure_ascii=False)}\n```",
+        ])
+        before = await asyncio.to_thread(runtime.state_hash, project)
+        turn = await runtime.run_turn(
+            project=project,
+            target=target,
+            prompt=prompt,
+            mode="verify",
+            fresh_session=True,
+            budget=RunBudget.from_dict(ctx.config.get("run_budget")),
+            metadata={"workflow_id": ctx.workflow_id, "node_id": "verifier", "step_seq": ctx.step_seq, "attempt": trial_round},
+        )
+        changed = ""
+        if await asyncio.to_thread(runtime.state_hash, project) != before:
+            now = (await runtime.git_diff_summary(project, max_chars=2000)).get("files") or []
+            names = "、".join([path for path in now if path not in files][:10])
+            changed = f"確認中にファイルが変わりました（{names or '変更済みのファイル'}）"
+        if turn.status == "complete":
+            trial = parse_trial(turn.text, turn.commands, changed)
+        else:
+            # The work itself is done: the user decides without this check instead of losing the run
+            message = str((turn.error or {}).get("message") or turn.status)
+            trial = {**parse_trial("", turn.commands, changed), "summary": "", "reason": f"確認を最後まで実行できませんでした: {message}"}
+        trial["steps"] = [path for path, _text in steps]
+        failed = trial["verdict"] == "revise"
+        patch: dict[str, Any] = {"trial": trial, "trial_round": trial_round}
+        if failed:
+            found = trial["issues"] or [f"{item['what']}: {item['result']}" for item in trial["tried"] if not item["ok"]] or [trial["summary"]]
+            patch.update(review_feedback="\n".join(f"- {item}" for item in found), feedback_from="verifier")
+        note = trial["reason"] or trial["summary"]
+        return NodeResult(status="ok", state_patch=patch, summary=f"実地確認（第{trial_round}回）: {TRIAL_TEXT[trial['verdict']]} · {note[:120]}", usage=turn.usage)
+
     async def evaluator(ctx: NodeContext) -> NodeResult:
         project = str(ctx.state.get("work_project") or ctx.config["project"])
         target = _target_for(ctx.config, "evaluator", fallback="coder")
         diff_info = await runtime.git_diff_summary(project, max_chars=24_000)
         review_round = int(ctx.state.get("review_round") or 0) + 1
         rubric_path = str(ctx.config.get("rubric_path") or "").strip()
+        trial = ctx.state.get("trial") or {}
         # From the source project: the copy's may have been changed by the work under review
         rubric = await runtime.read_text(str(ctx.config["project"]), rubric_path) if rubric_path else None
         parts = REVIEW_PARTS if ctx.config.get("review_parts") else (("", tuple(CRITERIA)),)
@@ -554,6 +650,8 @@ def build_plan_code_review_graph(
                 "",
                 f"# 計画\n{ctx.state.get('plan') or ''}",
                 "",
+                *([f"# 実地確認の結果\n{TRIAL_TEXT[trial['verdict']]}: {trial['summary']} {trial['reason']}",
+                   *(f"- {item['what']}: {item['result']}" for item in trial["tried"]), ""] if trial else []),
                 f"# 変更ファイル一覧\n{diff_info.get('status') or '(変更なし)'}",
                 "",
                 f"# Git 差分抜粋\n```diff\n{diff_info.get('diff') or ''}\n```",
@@ -600,6 +698,7 @@ def build_plan_code_review_graph(
                 "review_round": review_round,
                 "evaluation": parsed,
                 "review_feedback": feedback if parsed["verdict"] == "revise" else "",
+                "feedback_from": "evaluator",
                 "diff_summary": diff_info,
             },
             summary=f"評価（第{review_round}回）: {verdict_text(parsed)} · {parsed['summary'][:120]}",
@@ -610,16 +709,20 @@ def build_plan_code_review_graph(
         if ctx.resume_input is None:
             evaluation = ctx.state.get("evaluation") or {}
             diff_info = ctx.state.get("diff_summary") or {}
-            stopped = ("レビューが修正を求めています" if evaluation.get("verdict") != "pass"
+            trial = ctx.state.get("trial") or {}
+            stopped = ("実地確認で問題が見つかりました" if trial.get("verdict") == "revise"
+                       else f"実地確認で確かめられませんでした（{trial.get('reason') or '結果なし'}）" if ctx.config.get("verifier") and trial.get("verdict") != "pass"
+                       else "レビューが修正を求めています" if evaluation.get("verdict") != "pass"
                        else "レビューで確認できない基準があります" if evaluation.get("unclear") and evaluation.get("criteria")
                        else "レビューの結果を読み取れませんでした" if evaluation.get("unclear")
                        else "変更されたファイルがありません" if not diff_info.get("files") else "")
             if _automatic(ctx) and not stopped:
-                return NodeResult(status="ok", state_patch={"finish_decision": "approve"}, summary="レビューに合格したため、自動で承認しました")
+                return NodeResult(status="ok", state_patch={"finish_decision": "approve"}, summary="実地確認とレビューに合格したため、自動で承認しました" if trial else "レビューに合格したため、自動で承認しました")
             preview = "\n\n".join(
                 part
                 for part in (
                     f"作業フォルダ: {ctx.state.get('work_project') or ctx.config['project']}",
+                    f"実地確認: {TRIAL_TEXT[trial['verdict']]} — {' '.join(filter(None, (trial['summary'], trial['reason'])))}" if trial else "",
                     f"レビュー結果: {verdict_text(evaluation)} — {evaluation.get('summary', '')}",
                     f"変更ファイル:\n{diff_info.get('status') or '(変更なし)'}",
                 )
@@ -640,7 +743,7 @@ def build_plan_code_review_graph(
         comment = str(ctx.resume_input.get("comment") or "").strip()
         patch: dict[str, Any] = {"finish_decision": decision}
         if decision == "revise":
-            patch["review_feedback"] = comment or "人間からの追加修正依頼"
+            patch.update(review_feedback=comment or "人間からの追加修正依頼", feedback_from="user")
             return NodeResult(status="ok", state_patch=patch, summary=f"追加修正へ差し戻し: {comment[:100]}")
         return NodeResult(status="ok", state_patch=patch, summary="最終確認が完了しました" if decision == "approve" else "却下して終了しました")
 
@@ -653,6 +756,12 @@ def build_plan_code_review_graph(
         if decision == "reject":
             return END
         return "worktree"
+
+    def after_verifier(state: dict[str, Any]) -> str:
+        cap = max(1, min(int(state.get("max_review_rounds") or 2), max_review_rounds))
+        if (state.get("trial") or {}).get("verdict") == "revise" and int(state.get("trial_round") or 0) < cap:
+            return "coder"
+        return "evaluator"
 
     def after_evaluator(state: dict[str, Any]) -> str:
         evaluation = state.get("evaluation") or {}
@@ -675,6 +784,7 @@ def build_plan_code_review_graph(
             "plan_gate": NodeSpec("plan_gate", "human_gate", plan_gate),
             "worktree": NodeSpec("worktree", "worktree_create", worktree),
             "coder": NodeSpec("coder", "verify_loop", coder),
+            "verifier": NodeSpec("verifier", "agent_turn", verifier),
             "evaluator": NodeSpec("evaluator", "evaluator", evaluator),
             "finish_gate": NodeSpec("finish_gate", "human_gate", finish_gate),
         },
@@ -682,11 +792,12 @@ def build_plan_code_review_graph(
             "planner": lambda _s: "plan_gate",
             "plan_gate": after_plan_gate,
             "worktree": lambda _s: "coder",
-            "coder": lambda _s: "evaluator",
+            "coder": lambda _s: "verifier",
+            "verifier": after_verifier,
             "evaluator": after_evaluator,
             "finish_gate": after_finish_gate,
         },
-        max_steps=30,
+        max_steps=60,
     )
 
 

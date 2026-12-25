@@ -343,6 +343,7 @@ export type WorkflowPreset = {
 }
 export type Verdict = 'pass' | 'revise' | 'unclear'
 export type Evaluation = { verdict?: Verdict; summary?: string; issues?: unknown[]; unclear?: boolean; criteria?: { id: string; verdict: Verdict; evidence: string }[] }
+export type Trial = { verdict: Verdict; summary: string; reason: string; issues: string[]; commands: string[]; steps?: string[]; tried: { what: string; result: string; ok: boolean }[] }
 export type WorkflowGate = {
   node_id: string; title: string; prompt: string; preview: string
   options: ('approve' | 'revise' | 'reject')[]
@@ -361,7 +362,7 @@ export type WorkflowRun = {
 }
 export type WorkflowCreateInput = {
   kind: WorkflowKind; project: string; title?: string; goal?: string; tasks?: string[]
-  coder: Target; planner?: Target | null; evaluator?: Target | null
+  coder: Target; planner?: Target | null; evaluator?: Target | null; verifier?: Target | null
   verify_command?: string | null; verify_timeout?: number; max_attempts?: number
   max_review_rounds?: number; rubric_path?: string | null; review_parts?: boolean; max_parallel?: number; use_worktree?: boolean
   approval_mode?: ApprovalMode | null; auto_approve?: GateId[]; allow_rules?: AllowRule[]; conversation_id?: string | null

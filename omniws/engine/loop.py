@@ -22,6 +22,7 @@ class TurnOutcome:
     error: dict[str, Any] | None = None
     run_id: str | None = None
     changed_files: list[str] = field(default_factory=list)
+    commands: list[str] = field(default_factory=list)  # what really ran, by the record rather than the reply
     proposal: str = ""  # a plan the agent put somewhere other than its reply
 
 

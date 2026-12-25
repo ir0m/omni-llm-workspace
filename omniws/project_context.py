@@ -6,7 +6,7 @@ Only files Git knows or doesn't ignore, never secrets, nothing outside the folde
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .agents.policy import sensitive_path
 from .config import Settings
@@ -42,6 +42,32 @@ def text(cwd: Path, path: str, settings: Settings, limit: int = FILE_LIMIT) -> s
         return None
     content = raw.decode("utf-8", "replace")
     return content if len(content) <= limit else content[:limit] + "\n…（以下省略）"
+
+
+def verify_steps(cwd: Path, changed: list[str], settings: Settings, most: int = 3) -> list[tuple[str, str]]:
+    """How to try the project out: for each changed file the nearest .claude/skills/verify/SKILL.md above it.
+    Agents can't read .claude themselves, so this hands over exactly these files, and only as Git knows them (no links)."""
+    root = cwd.resolve()
+    found: dict[str, str] = {}
+    for name in changed or ["."]:
+        for folder in PurePosixPath(name).parents if name != "." else (PurePosixPath("."),):
+            path = (folder / ".claude/skills/verify/SKILL.md").as_posix()
+            if path in found:
+                break
+            target = root / path
+            if ".." in folder.parts or not target.is_file() or target.resolve() != target:
+                continue
+            known = subprocess.run(["git", "--literal-pathspecs", "-C", str(root), "ls-files", "-z", "--cached", "--", path],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=15)
+            if known.stdout != path.encode() + b"\0":
+                continue
+            with target.open("rb") as stream:
+                content = stream.read(FILE_LIMIT * 4).decode("utf-8", "replace")
+            found[path] = content if len(content) <= FILE_LIMIT else content[:FILE_LIMIT] + "\n…（以下省略）"
+            break
+        if len(found) >= most:
+            break
+    return list(found.items())
 
 
 def describe(cwd: Path, settings: Settings, request: str) -> str:

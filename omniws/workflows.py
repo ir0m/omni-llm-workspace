@@ -235,6 +235,12 @@ def proposal_from(proposals: list[str], content: list[dict[str, Any]]) -> str:
     return "\n".join(f"- {entry['content']}" for entry in entries if entry.get("content"))
 
 
+def commands_run(content: list[dict[str, Any]], refused: set[str]) -> list[str]:
+    """The commands that ran to their end, also those that failed; not the refused ones."""
+    return [str(block["command"]) for block in content if block.get("type") == "tool_call" and block.get("command")
+            and block.get("kind") == "execute" and block.get("status") in ("completed", "failed") and block.get("id") not in refused]
+
+
 class AppWorkflowRuntime:
     """Connects pure graph presets to existing providers, agents, policy gates, scripts_runner, and worktrees."""
 
@@ -254,14 +260,16 @@ class AppWorkflowRuntime:
         budget: RunBudget | None,
         metadata: dict[str, Any],
     ) -> TurnOutcome:
+        """`mode`: "chat" only reads, "code" works on the files, "verify" runs commands but edits nothing."""
         settings = self.state.settings
+        works = mode in ("code", "verify")
         effective = (budget or RunBudget()).effective(settings.omni_run_max_seconds, settings.omni_run_max_tokens)
         tracker = BudgetTracker(effective) if effective.active() else None
         cwd = project_path(settings.omni_projects_dir, project).resolve()
 
         agent = self.state.agents.get(target.provider)
         agent_model = target.model
-        if agent is None and mode == "code":
+        if agent is None and works:
             # The same choice as in a conversation: OpenCode edits files for its free models and for API/local models
             opencode = self.state.agents.get("opencode")
             allowed = target.provider in PROVIDER_IDS or (target.provider == FREE and settings.omni_allow_opencode_free)
@@ -270,10 +278,10 @@ class AppWorkflowRuntime:
                 agent_model = opencode.model_ref(target.provider, target.model)
 
         # Planning and reviewing need to see the project: by the agent's own reading tools, or as text in the prompt
-        reads = mode != "code" and bool(getattr(agent, "can_read_files", False))
+        reads = not works and bool(getattr(agent, "can_read_files", False))
         if reads:
             prompt += "\n\nこのプロジェクトのファイルは読めます。必要なファイルを読んで、実際の内容にもとづいて答えてください（編集とコマンドの実行はできません）。"
-        elif mode != "code":
+        elif not works:
             shown = await asyncio.to_thread(project_context.describe, cwd, settings, prompt)
             prompt += f"\n\n{shown}" if shown else ""
 
@@ -285,6 +293,7 @@ class AppWorkflowRuntime:
         )
         content = live.blocks
         proposals: list[str] = []
+        refused: set[str] = set()  # tool calls that never ran
         usage: dict[str, Any] = {}
 
         def emit(name: str, data: dict[str, Any]) -> None:
@@ -346,7 +355,7 @@ class AppWorkflowRuntime:
                             raise BudgetExceededError(violation)
             except StopAsyncIteration:
                 text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
-                return TurnOutcome(status="complete", text=text, usage=usage, proposal=proposal_from(proposals, content))
+                return TurnOutcome(status="complete", text=text, usage=usage, commands=commands_run(content, refused), proposal=proposal_from(proposals, content))
             except BudgetExceededError as exc:
                 text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
                 return TurnOutcome(status="error", text=text, usage=usage, error=exc.violation.to_error_dict())
@@ -365,7 +374,7 @@ class AppWorkflowRuntime:
 
         if agent is not None:
             async def ask_permission(request: PermissionRequest) -> Decision:
-                if mode != "code":
+                if not works:
                     if proposed := proposed_text(request):
                         proposals.append(proposed)
                     # Plans and reviews only look: no approval level lets them change anything
@@ -373,6 +382,8 @@ class AppWorkflowRuntime:
                     verdict, reason = policy.decide(request, "ask", [], settings, cwd) if reads else ("deny", None)
                     if verdict != "allow":
                         verdict, reason = "deny", reason or "計画・レビューは読み取りだけです"
+                elif mode == "verify" and request.kind in policy.EDITING:
+                    verdict, reason = "deny", "実地確認ではファイルを変更しません"
                 elif self.manager is not None:
                     verdict, reason = self.manager.decide(workflow_id, request, cwd)
                 else:
@@ -389,13 +400,14 @@ class AppWorkflowRuntime:
                                        "outcome": decision.outcome, "automatic": automatic, "reason": decision.message})
                 emit("turn_decisions", {"id": live.id, "decisions": list(live.decisions)})
                 if decision.outcome == "deny":
+                    refused.add(request.tool_call_id)
                     take({"sessionUpdate": "tool_call_update", "toolCallId": request.tool_call_id,
                           "note": f"拒否: {decision.message}" if decision.message else "拒否しました"})
                 return decision
 
             turn = Turn(
                 conversation_id=f"wf-{metadata.get('workflow_id', 'x')}",
-                mode=mode,
+                mode="code" if works else mode,
                 cwd=cwd,
                 model=agent_model,
                 text=prompt,
@@ -489,6 +501,11 @@ class AppWorkflowRuntime:
         settings = self.state.settings
         cwd = project_path(settings.omni_projects_dir, project).resolve()
         return await asyncio.to_thread(project_context.text, cwd, path, settings)
+
+    async def verify_steps(self, project: str, files: list[str]) -> list[tuple[str, str]]:
+        settings = self.state.settings
+        cwd = project_path(settings.omni_projects_dir, project).resolve()
+        return await asyncio.to_thread(project_context.verify_steps, cwd, files, settings)
 
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]:
         from .api.worktrees import copy_notes

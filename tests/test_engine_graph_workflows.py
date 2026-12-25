@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from omniws.engine.graph import (
@@ -24,7 +25,7 @@ from omniws.engine.graph import (
 )
 from omniws.engine.harness import RunBudget, VerifyContract, VerifyResult
 from omniws.engine.loop import TurnOutcome
-from omniws.engine.presets import CRITERIA, PRESET_CATALOG, ModelTarget, build_preset_graph, merge_reviews, parse_evaluator_verdict, verdict_text
+from omniws.engine.presets import CRITERIA, PRESET_CATALOG, ModelTarget, build_preset_graph, merge_reviews, parse_evaluator_verdict, parse_trial, verdict_text
 from omniws.main import create_app
 from omniws.models import WorkflowRun
 from omniws.workflows import AppWorkflowRuntime
@@ -160,6 +161,9 @@ class _FakeRuntime:
 
     async def read_text(self, project: str, path: str) -> str | None:
         return f"{project}:{path}" if self.texts is None else self.texts.get(path)
+
+    async def verify_steps(self, project: str, files: list[str]) -> list[tuple[str, str]]:
+        return [(f"{project}/SKILL.md", "起動して試す")]
 
     async def run_turn(
         self,
@@ -305,6 +309,66 @@ def test_reviews_by_viewpoint_run_together_within_the_limit_and_use_the_project_
     runtime.texts = {}
     stopped = _review_run(runtime, rubric_path="docs/gone.md")
     assert stopped.pending_gate["node_id"] == "finish_gate" and stopped.state["evaluation"]["unclear"]
+
+
+class _Trier(_Reviewers):
+    """Tries the work out: each reply is (text, commands that ran, whether files changed meanwhile)."""
+
+    def __init__(self, *replies) -> None:
+        super().__init__()
+        self.replies = list(replies)
+        self.state = 0
+
+    def state_hash(self, project: str) -> str:
+        return f"s-{self.state}"
+
+    async def run_turn(self, **values) -> TurnOutcome:
+        if values["metadata"]["node_id"] != "verifier":
+            return await super().run_turn(**values)
+        self.calls.append({"node": "verifier", "prompt": values["prompt"], "mode": values["mode"]})
+        text, commands, changed = self.replies.pop(0)
+        self.state += changed
+        return TurnOutcome(status="complete" if text else "error", text=text, commands=commands, error=None if text else {"code": "x", "message": "上限です"})
+
+
+GOOD = '{"verdict": "pass", "summary": "動いた", "tried": [{"what": "空の入力", "result": "エラー表示", "ok": true}], "issues": []}'
+BAD = '{"verdict": "revise", "summary": "落ちる", "tried": [{"what": "空の入力", "result": "500", "ok": false}], "issues": ["空の入力で500"]}'
+VERIFIER = {"verifier": {"provider": "other", "model": "m2"}}
+
+
+def test_a_failed_trial_goes_back_to_the_author_and_a_good_one_on_to_the_review():
+    runtime = _Trier((BAD, ["run"], False), (GOOD, ["run"], False))
+    done = _review_run(runtime, **VERIFIER)
+    assert done.status == "complete" and [call["node"] for call in runtime.calls] == ["planner", "coder", "verifier", "coder", "verifier", "evaluator"]
+    assert "# 実地確認で見つかった問題\n- 空の入力で500" in runtime.calls[3]["prompt"]
+    tried = runtime.calls[2]
+    assert tried["mode"] == "verify" and "app/SKILL.md" in tried["prompt"] and "起動して試す" in tried["prompt"]
+    assert "空の入力: エラー表示" in runtime.calls[-1]["prompt"]
+
+
+def test_a_trial_that_keeps_failing_ends_at_the_user():
+    runtime = _Trier(*[(BAD, ["run"], False)] * 2)
+    stopped = _review_run(runtime, **VERIFIER)
+    assert [call["node"] for call in runtime.calls].count("verifier") == 2
+    assert stopped.pending_gate["node_id"] == "finish_gate" and "実地確認で問題" in stopped.pending_gate["prompt"] and "落ちる" in stopped.pending_gate["preview"]
+
+
+@pytest.mark.parametrize(("reply", "reason"), [
+    ((GOOD, [], False), "1つも実行していません"),
+    ((GOOD, ["run"], True), "ファイルが変わりました"),
+    (("動きました", ["run"], False), "読み取れません"),
+    (('{"verdict": "unclear", "summary": "許可がない"}', ["run"], False), "確かめられません"),
+    (("", ["run"], False), "上限です"),
+])
+def test_a_pass_needs_proof(reply, reason):
+    stopped = _review_run(_Trier(reply), **VERIFIER)
+    assert stopped.status == "waiting_approval" and stopped.state["trial"]["verdict"] == "unclear"
+    assert reason in stopped.pending_gate["prompt"]
+
+
+def test_a_pass_with_something_broken_is_none():
+    assert parse_trial(GOOD.replace("true", "false"), ["run"], "")["verdict"] == "revise"
+    assert parse_trial('{"verdict": "pass", "tried": "x", "issues": null}', ["run"], "")["verdict"] == "pass"
 
 
 def test_parallel_fanout_respects_concurrency_limit_and_detects_overlaps():
@@ -459,6 +523,7 @@ def test_catalog_graph_matches_the_graph_that_runs():
     routes = {
         "plan-code-review": [
             ("plan_gate", {"plan_decision": "revise"}), ("plan_gate", {"plan_decision": "approve"}),
+            ("verifier", {"trial": {"verdict": "revise"}, "trial_round": 1}),
             ("evaluator", {"evaluation": {"verdict": "revise"}, "review_round": 1}),
             ("evaluator", {"evaluation": {"verdict": "pass"}, "review_round": 1}),
             ("finish_gate", {"finish_decision": "revise"}),

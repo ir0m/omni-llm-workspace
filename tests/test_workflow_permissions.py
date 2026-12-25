@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from omniws import workflow_output
+from omniws import project_context, workflow_output
 from omniws.agents.base import PermissionRequest
 from omniws.main import create_app
 from omniws.providers.base import ModelInfo
@@ -447,3 +447,64 @@ def test_the_rubric_has_to_be_a_readable_file_of_the_project(make):
         status(client, run, "waiting_approval", "failed")
         assert "例外を握りつぶさない" in next(turn["prompt"] for turn in turns(client, run) if turn["node_id"] == "evaluator")
         assert client.get(f"/api/workflows/{start(client, 'plan-code-review', rubric_path='')}").json()["config"]["rubric_path"] is None
+
+
+class Tester(Worker):
+    """Tries to edit and to run two commands, and claims that all is well."""
+
+    async def run(self, turn):
+        self.prompt, self.mode = turn.prompt, turn.mode
+        async for update in super().run(turn):
+            if update["sessionUpdate"] != "agent_message_chunk":
+                yield update
+        yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": '{"verdict": "pass", "summary": "動いた", "tried": [], "issues": []}'}}
+
+
+def try_out(client: TestClient, **values) -> dict:
+    """A run whose work is already there: the reviewer's model "implements" by text only."""
+    run = start(client, "plan-code-review", coder={"provider": "review", "model": "m1"}, verifier={"provider": "tester", "model": "m1"},
+                auto_approve=["plan_gate", "finish_gate"], **values)
+    return status(client, run, "waiting_approval", "complete", "failed")
+
+
+def test_trying_out_runs_commands_but_never_edits(make):
+    with TestClient(make(agents={"tester": Tester()})) as client:
+        login(client)
+        root = client.app.state.settings.omni_projects_dir / "app"
+        (root / "a.txt").write_text("changed\n")
+        done = try_out(client, approval_mode="auto")
+        trial = done["state"]["trial"]
+        assert trial["verdict"] == "pass" and trial["commands"] == ["npm test -- --a", "npm test -- --b"], trial
+        assert done["status"] == "complete" and not (root / "new.txt").exists()
+        [turn] = [item for item in turns(client, done["id"]) if item["node_id"] == "verifier"]
+        assert [item["outcome"] for item in turn["decisions"]] == ["deny", "allow", "allow"]
+
+
+def test_trying_out_asks_like_the_rest_and_the_env_limit_holds(make):
+    with TestClient(make(agents={"tester": Tester()}, omni_shell_deny="npm test -- --a")) as client:
+        login(client)
+        run = start(client, "plan-code-review", coder={"provider": "review", "model": "m1"}, verifier={"provider": "tester", "model": "m1"},
+                    auto_approve=["plan_gate", "finish_gate"], approval_mode="auto_edit")
+        item = asked(client)
+        assert item["node_id"] == "verifier" and item["command"] == "npm test -- --b"
+        client.post(f"/api/workflows/{run}/permissions/{item['request_id']}", json={"outcome": "deny"})
+        waiting = status(client, run, "waiting_approval", "complete", "failed")
+        assert waiting["state"]["trial"]["commands"] == [] and "1つも実行していません" in waiting["pending_gate"]["prompt"]
+
+
+def test_the_steps_to_try_come_from_the_nearest_tracked_file(tmp_path):
+    settings = make_settings(tmp_path)
+    root = tmp_path / "repo"
+    skill = ".claude/skills/verify/SKILL.md"
+    for folder, content in {"": "ROOT", "web/": "WEB", "lib/": "UNTRACKED"}.items():
+        (root / folder / skill).parent.mkdir(parents=True)
+        (root / folder / skill).write_text(content)
+    (root / "secret.txt").write_text("SECRET")
+    (root / "api/.claude/skills/verify").mkdir(parents=True)
+    (root / "api" / skill).symlink_to(root / "secret.txt")
+    for args in (["init", "-q"], ["add", skill, "web", "api"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True)
+    assert project_context.verify_steps(root, ["web/src/a.ts", "web/b.ts"], settings) == [(f"web/{skill}", "WEB")]
+    assert project_context.verify_steps(root, ["api/x.py", "lib/y.py", "z.py"], settings) == [(skill, "ROOT")]
+    assert project_context.verify_steps(root, ["../x.py"], settings) == [(skill, "ROOT")]
+    assert project_context.verify_steps(tmp_path / "gone", ["x.py"], settings) == []

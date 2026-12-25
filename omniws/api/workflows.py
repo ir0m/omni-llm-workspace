@@ -69,6 +69,7 @@ class CreateWorkflowBody(BaseModel):
     coder: ModelTargetBody
     planner: ModelTargetBody | None = None
     evaluator: ModelTargetBody | None = None
+    verifier: ModelTargetBody | None = None  # tries the work out before the review; without one that step is skipped
     verify_command: str | None = Field(default=None, max_length=2000)
     verify_timeout: int = Field(default=60, ge=5, le=300)
     max_attempts: int = Field(default=3, ge=1, le=20)
@@ -156,6 +157,7 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         "coder": body.coder.model_dump(),
         "planner": body.planner.model_dump() if body.planner else None,
         "evaluator": body.evaluator.model_dump() if body.evaluator else None,
+        "verifier": body.verifier.model_dump() if body.verifier and body.kind == "plan-code-review" else None,
         "verify_command": verify_command,
         "verify_timeout": verify_timeout,
         "max_attempts": body.max_attempts,

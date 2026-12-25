@@ -30,8 +30,8 @@ export default function GraphCanvas({ graph, width, stateOf, note, selected, onS
 }) {
   const count = graph.nodes.length
   const index = new Map(graph.nodes.map((node, at) => [node.id, at]))
-  const gap = 30
-  const across = width >= count * 112 + (count - 1) * gap + 4
+  const gap = count > 6 ? 26 : 30
+  const across = width >= count * (count > 6 ? 96 : 112) + (count - 1) * gap + 4
   const nodeWidth = across ? Math.min(168, Math.floor((width - 4 - (count - 1) * gap) / count)) : Math.min(300, width - 110)
   const back = graph.edges.filter((edge) => index.get(edge.to)! <= index.get(edge.from)!)
   const deepest = Math.max(0, ...back.map((edge) => index.get(edge.from)! - index.get(edge.to)!))
