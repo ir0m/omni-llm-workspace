@@ -11,6 +11,7 @@ from typing import Any, Protocol
 from .graph import END, GateSpec, GraphSpec, NodeContext, NodeResult, NodeSpec
 from .harness import RunBudget, VerifyContract, VerifyResult, add_usage
 from .loop import LoopBudget, LoopEvent, TurnOutcome, run_verify_fix_loop
+from .router import ROUTER
 
 def _node(node_id: str, label: str, role: str, description: str, *, loop: bool = False) -> dict[str, Any]:
     return {"id": node_id, "label": label, "role": role, "description": description, "loop": loop}
@@ -359,7 +360,9 @@ async def _run_coder_with_optional_verify(
     loop_budget = _loop_budget_from_config(ctx.config)
     about = {"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, "step_seq": ctx.step_seq, "task": task,
              # Work that a check sent back is harder than it looked: the routing takes a stronger model
-             "escalate": bool(ctx.state.get("review_feedback"))}
+             "escalate": bool(ctx.state.get("review_feedback")),
+             # The routing has to find another model to check it, so it has to be known which one did it
+             "checked": ctx.node_id == "coder" and any((ctx.config.get(key) or {}).get("provider") == ROUTER for key in ("verifier", "evaluator" if ctx.config.get("evaluator") else "coder"))}
     authors: list[dict[str, str]] = []
 
     if contract is None:

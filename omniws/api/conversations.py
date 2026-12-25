@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from .. import context as context_state
+from .. import blocks, context as context_state
 from .. import mcp_tools, native_actions, projects, routing, shared_log
 from ..auth import load_secret
 from ..agents import policy
@@ -20,11 +20,11 @@ from ..agents.base import Agent, Turn
 from ..agents.handover import build_prompt, turn_items
 from ..agents.opencode import FREE, PROVIDER_IDS, OpenCodeAgent
 from ..db import now_ms
-from ..engine.harness import RunBudget, add_usage
+from ..engine.harness import BudgetTracker, RunBudget, add_usage
 from ..engine.router import FALLBACK_CODES, MAX_FALLBACKS
 from ..events import route_update
 from .. import attachments as files
-from ..history import chat_history
+from ..history import as_parts, chat_history
 from ..models import AgentSession, Conversation, ExternalSession, Message
 from ..external_sessions import origin, remember_deleted, same_origin
 from ..providers.base import ChatProvider, ChatRequest, ProviderError
@@ -341,12 +341,14 @@ async def route_message(conversation_id: str, body: Send, state: Any) -> routing
             before = conversation.messages
             answers = [message for message in before if message.role == "assistant" and message.provider and message.model]
             last = answers[-1] if answers else None
+            # What would really be sent: a summary stands for the turns it covers
+            sent = chat_history(context_state.selected(before, conversation.context))
             failed = last is not None and (last.error or {}).get("code") in (*FALLBACK_CODES, "auth", "not_found")
             # What answered stays only while the user keeps to this way of routing: another choice starts anew
             same = {key: (conversation.target or {}).get(key) for key in ("provider", "model")} == {"provider": body.provider, "model": body.model}
             return routing.Need(
                 mode=conversation.mode, text=body.text,
-                history_chars=sum(len(block.get("text") or "") for message in before for block in message.content),
+                history_chars=sum(len(part.get("text") or "") for turn in sent for part in as_parts(turn["content"])),
                 attachments=frozenset(item["kind"] for item in attached),
                 mcp_tools=conversation.mode == "chat" and bool(mcp_servers_for(state, conversation.mcp_off or [])),
                 avoid=((last.provider, last.model),) if failed else (),
@@ -354,6 +356,42 @@ async def route_message(conversation_id: str, body: Send, state: Any) -> routing
                 keep_previous=conversation.mode == "code")
 
     return await routing.choose(state, await run_in_threadpool(about), body.model)
+
+
+def executor_for(state: Any, mode: str, provider_id: str, model: str) -> tuple[ChatProvider | None, Agent | None, str]:
+    """What takes a turn with this choice: a provider, or an agent with its own name for the model."""
+    if provider_id in (*DIRECT_AGENTS, "agy") and provider_id in state.agents:
+        agent = state.agents[provider_id]  # Codex, Claude Code, agy: Chat and Code
+        if not agent.installed():
+            raise HTTPException(status_code=400, detail="agent_not_installed")
+        return None, agent, model
+    if mode == "chat":
+        provider = state.registry.get(provider_id)
+        if provider is None:
+            raise HTTPException(status_code=400, detail="provider_not_configured")
+        return provider, None, model
+    opencode: OpenCodeAgent | None = state.agents.get("opencode")
+    if opencode is None or not opencode.installed():
+        raise HTTPException(status_code=400, detail="code_needs_agent")
+    if provider_id == FREE and state.settings.omni_allow_opencode_free:
+        return None, opencode, model
+    if provider_id in PROVIDER_IDS and state.registry.get(provider_id) is not None:
+        return None, opencode, OpenCodeAgent.model_ref(provider_id, model)
+    raise HTTPException(status_code=400, detail="code_needs_agent")
+
+
+def handed_over(session: Session, conversation: Conversation, earlier: list[Message], agent: Agent, text: str) -> dict[str, Any]:
+    """The conversation so far as `agent` needs it: all of it, or what its own session has not seen."""
+    record = next((item for item in conversation.agent_sessions if item.agent == agent.id), None)
+    native = record.native_id if record and not conversation.temporary else None
+    unseen = [message for message in earlier if message.seq > record.synced_seq
+              and not same_origin(message.native_origin, agent.id, native)] if native else earlier
+    shared = context_state.selected(earlier, conversation.context, record.synced_seq if native else 0)
+    if native:
+        shared = [m for m in shared if not same_origin(m.native_origin, agent.id, native)]
+    fresh = context_state.selected(earlier, conversation.context)
+    return {"native": native, "count": len(unseen), "prompt": build_prompt(shared, text),
+            "fresh_prompt": build_prompt(fresh, text), "unseen": turn_items(shared), "earlier": turn_items(fresh)}
 
 
 @router.post("/{conversation_id}/messages", status_code=202)
@@ -391,29 +429,16 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
             return conversation.mode, conversation.project
 
     mode, project = await run_in_threadpool(peek)
-    provider: ChatProvider | None = None
-    agent: Agent | None = None
-    agent_model = body.model
     if mode == "code" and (not project or not projects.exists(settings.omni_projects_dir, project)):
         raise HTTPException(status_code=400, detail="project_not_found")
-    if body.provider in (*DIRECT_AGENTS, "agy") and body.provider in state.agents:
-        agent = state.agents[body.provider]  # Codex, Claude Code, agy: Chat and Code
-        if not agent.installed():
-            raise HTTPException(status_code=400, detail="agent_not_installed")
-    elif mode == "chat":
-        provider = state.registry.get(body.provider)
-        if provider is None:
-            raise HTTPException(status_code=400, detail="provider_not_configured")
-    else:
-        opencode: OpenCodeAgent | None = state.agents.get("opencode")
-        if opencode is None or not opencode.installed():
-            raise HTTPException(status_code=400, detail="code_needs_agent")
-        if body.provider == FREE and settings.omni_allow_opencode_free:
-            agent = opencode
-        elif body.provider in PROVIDER_IDS and state.registry.get(body.provider) is not None:
-            agent, agent_model = opencode, OpenCodeAgent.model_ref(body.provider, body.model)
-        else:
-            raise HTTPException(status_code=400, detail="code_needs_agent")
+    provider, agent, agent_model = executor_for(state, mode, body.provider, body.model)
+    # The next ones in the routing's order, for when the service of the first does not answer
+    others: list[tuple[Any, ChatProvider | None, Agent | None, str]] = []
+    for item in route.fallbacks if route else ():
+        try:
+            others.append((item, *executor_for(state, mode, item.provider, item.model)))
+        except HTTPException:
+            continue
     model_info = await state.registry.model(body.provider, body.model) if provider else None
     if not body.text.strip() and not body.attachments:
         raise HTTPException(status_code=422, detail="メッセージを入力するか、ファイルを添付してください")
@@ -425,7 +450,7 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
     # What an agent receives: in Code the files are copied into the project and listed, in Chat text files are
     # written into the message and images (PDFs for Claude Code) go as the agent's own input.
     agent_text, agent_files = body.text, []
-    if agent is not None and attached:
+    if attached and (agent is not None or any(item[2] is not None for item in others)):
         if mode == "code":
             target = projects.project_path(settings.omni_projects_dir, project)
             try:
@@ -468,7 +493,13 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
             prepared: dict[str, Any] = {"user": message_dict(user), "reply": message_dict(reply), "seq": reply.seq,
                                         "temporary": conversation.temporary, "approval_mode": conversation.approval_mode,
                                         "plan_mode": bool(conversation.plan_mode),
-                                        "rules": list(conversation.allow_rules or [])}
+                                        "rules": list(conversation.allow_rules or []),
+                                        "sessions": {item.agent: (item.native_id, item.synced_seq) for item in conversation.agent_sessions}}
+            if route:
+                # Without the native replay, which belongs to one model: for another one taking over
+                prepared["plain_history"] = context_state.replay(earlier, conversation.context, None,
+                    body.provider, body.model, body.system) + chat_history([user])
+                prepared["imported"] = set(session.scalars(select(ExternalSession.agent).where(ExternalSession.conversation_id == conversation.id)))
             if agent is None:
                 format = replay_format(provider, state.settings)
                 checkpoint = (conversation.native_context or {}).get(context_state.native_key(body.provider, body.model, format))
@@ -476,22 +507,10 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
                     checkpoint = None
                 prepared["history"] = context_state.replay(earlier, conversation.context, checkpoint,
                     body.provider, body.model, body.system, format) + chat_history([user])
-                # Without the native replay, which belongs to one model: for another one taking over
-                prepared["plain_history"] = context_state.replay(earlier, conversation.context, None,
-                    body.provider, body.model, body.system) + chat_history([user]) if route else None
                 prepared["mcp_off"] = list(conversation.mcp_off or [])
                 return prepared
-            record = next((item for item in conversation.agent_sessions if item.agent == agent.id), None)
-            native = record.native_id if record and not conversation.temporary else None
-            unseen = [message for message in earlier if message.seq > record.synced_seq
-                      and not same_origin(message.native_origin, agent.id, native)] if native else earlier
-            shared = context_state.selected(earlier, conversation.context, record.synced_seq if native else 0)
-            if native:
-                shared = [m for m in shared if not same_origin(m.native_origin, agent.id, native)]
-            fresh = context_state.selected(earlier, conversation.context)
-            prepared.update(native=native, count=len(unseen), prompt=build_prompt(shared, agent_text),
-                            fresh_prompt=build_prompt(fresh, agent_text), unseen=turn_items(shared),
-                            earlier=turn_items(fresh))
+            prepared.update(handed_over(session, conversation, earlier, agent, agent_text))
+            native = prepared["native"]
             external = session.scalar(select(ExternalSession).where(
                 ExternalSession.conversation_id == conversation.id, ExternalSession.agent == agent.id,
                 ExternalSession.native_id == native)) if native else None
@@ -507,15 +526,23 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
     reply_id = prepared["reply"]["id"]
     native_box = {"id": prepared.get("native"), "turn": None}
     external_sessions = state.external_sessions
-    send_token = None
+    if prepared.get("require_resume"):
+        others = []  # an imported session goes on in its own CLI or not at all
+    others = [item for item in others if item[2] is None or item[2].id not in prepared["imported"]][:MAX_FALLBACKS]
     # What really answers: the automatic routing can move on to another model before the reply begins
-    used: dict[str, Any] = {"provider": body.provider, "model": body.model, "chat": provider, "request": None}
+    used: dict[str, Any] = {"provider": body.provider, "model": body.model, "effort": body.effort, "chat": provider, "agent": agent,
+                            "agent_model": agent_model, "request": None, "token": None}
+
+    def model_used(usage: dict | None) -> str:
+        same_service = [item.model for item, *_ in others if item.provider == used["provider"]]
+        return used["model"] if used["agent"] else routing.answered(state, used["provider"], used["model"], usage, same_service)
 
     def store_native(session) -> None:
+        name = used["agent"].id
         record = session.scalar(select(AgentSession).where(AgentSession.conversation_id == conversation_id,
-                                                           AgentSession.agent == agent.id))
+                                                           AgentSession.agent == name))
         if record is None:
-            session.add(AgentSession(conversation_id=conversation_id, agent=agent.id, native_id=native_box["id"],
+            session.add(AgentSession(conversation_id=conversation_id, agent=name, native_id=native_box["id"],
                                      synced_seq=prepared["seq"]))
         else:
             record.native_id, record.synced_seq = native_box["id"], prepared["seq"]
@@ -525,15 +552,16 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
             _save(status, content, usage, error)
             log_run(status, usage, error)
         finally:
-            if send_token:
-                external_sessions.end_send(send_token)
+            if used["token"]:
+                external_sessions.end_send(used["token"])
 
     def _save(status: str, content: list[dict], usage: dict | None, error: dict | None) -> None:
+        agent = used["agent"]
         with state.sessions.begin() as session:
             message = session.get(Message, reply_id)
             if message is not None:
                 message.status, message.content, message.usage, message.error = status, content, usage, error
-                message.provider, message.model = used["provider"], used["model"]
+                message.provider, message.model, message.agent = used["provider"], model_used(usage), agent.id if agent else None
                 if agent is not None and native_box["id"] and native_box["turn"] and not prepared["temporary"]:
                     message.native_origin = {**origin(agent.id, native_box["id"]), "turn": native_box["turn"]}
             if prepared.get("require_resume"):
@@ -570,8 +598,9 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
         try:
             in_tok = int((usage or {}).get("inputTokens") or 0)
             out_tok = int((usage or {}).get("outputTokens") or 0)
+            answered_by = model_used(usage)
             tok = f"入力{in_tok} / 出力{out_tok}" if (in_tok or out_tok) else ""
-            summary = f"{used['provider']}/{used['model']}" + (f" · {tok}" if tok else "")
+            summary = f"{used['provider']}/{answered_by}" + (f" · {tok}" if tok else "")
             if status == "error" and error:
                 summary += f" · エラー: {error.get('message') or error.get('code') or 'unknown'}"
             title = (body.text.strip().splitlines()[0] if body.text.strip() else "応答")[:120]
@@ -582,9 +611,9 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
                 source=used["provider"],
                 title=title,
                 summary=summary,
-                meta={"status": status, "provider": used["provider"], "model": used["model"],
+                meta={"status": status, "provider": used["provider"], "model": answered_by,
                       **({"route": {"profile": asked.model, "reason": (usage or {}).get("routeReason")}} if route else {}),
-                      "effort": body.effort, "conversation_id": conversation_id, "usage": usage or {}},
+                      "effort": used["effort"], "conversation_id": conversation_id, "usage": usage or {}},
             )
         except Exception:
             log.exception("recording shared log for %s failed", conversation_id)
@@ -619,77 +648,18 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
 
     run_budget = RunBudget().effective(settings.omni_run_max_seconds, settings.omni_run_max_tokens, settings.omni_run_max_cost_usd)
 
-    if agent is None:
-        def request_for(chat: ChatProvider, model: str, history: list[dict[str, Any]], effort: str | None) -> ChatRequest:
-            return ChatRequest(model=model, messages=history, system=body.system, effort=effort,
-                               data_dir=settings.omni_data_dir, web_search=chat_web_search(chat, settings))
-
-        used["request"] = request_for(provider, body.model, prepared["history"], body.effort)
-        servers = mcp_servers_for(state, prepared["mcp_off"]) if hasattr(provider, "tool_results") else []
-        # Others of the routing's order that can take over in Chat, each with the same tools at hand
-        others = [item for item in (route.fallbacks if route else ()) if (chat := state.registry.get(item.provider)) is not None
-                  and item.provider not in state.agents and (not servers or hasattr(chat, "tool_results"))][:MAX_FALLBACKS]
-
-        async def answer(run: Run, tools: mcp_tools.ToolSet | None):
-            """One model for the whole reply, tool rounds included. Another one only takes over while nothing has come."""
-            info, first = model_info, True
-            for other in [*others, None]:
-                current: ChatRequest = used["request"]
-                if route:
-                    current.fallback_models = [item.model for item in others if item.provider == used["provider"] and item.model != used["model"]]
-                    yield route_update(used["provider"], used["model"], route.reason if first else f"{route.reason} · 混雑・上限のため切り替え")
-                stream = (mcp_tools.chat_with_tools(used["chat"], current, info, tools, run.ask) if tools is not None
-                          else used["chat"].stream(current, info))
-                begun = False
-                try:
-                    async for update in stream:
-                        failed_server = tools is not None and update.get("sessionUpdate") == "tool_call" and update.get("status") == "failed"
-                        if failed_server and not first and str(update.get("title")).startswith("MCP: "):
-                            continue  # said before the first model was asked
-                        begun = begun or not failed_server
-                        yield update
-                    return
-                except ProviderError as exc:
-                    if other is None or begun or exc.code not in FALLBACK_CODES:
-                        raise
-                    log.info("routing moves on from %s/%s: %s", used["provider"], used["model"], exc.code)
-                finally:
-                    if close := getattr(stream, "aclose", None):
-                        await close()  # a reply stopped here must not keep its connection open
-                chat = state.registry.get(other.provider)
-                info, first = await state.registry.model(other.provider, other.model), False
-                used.update(provider=other.provider, model=other.model, chat=chat, request=request_for(
-                    chat, other.model, prepared["plain_history"], asked.effort if asked.effort in other.efforts else None))
-
-        if servers:
-            rules = prepared["rules"]
-            always = {f"{server['id']}/{tool}" for server in servers for tool in server.get("always_allow", [])}
-            secret = load_secret(settings)
-
-            async def chat_stream_with_tools(run: Run):
-                async with mcp_tools.ToolSet(servers, secret) as tools:
-                    async for update in answer(run, tools):
-                        yield update
-
-            run = runs.start(conversation_id, reply_id, chat_stream_with_tools, save,
-                             decide=lambda permission: policy.decide_mcp(permission, rules, settings, always),
-                             budget=run_budget)
-            run.rules = rules
-            run.after_finish = after_finish
-            return {"run_id": run.id, "user_message": prepared["user"], "assistant_message": prepared["reply"]}
-
-        run = runs.start(conversation_id, reply_id, lambda run: answer(run, None), save, budget=run_budget)
-        run.after_finish = after_finish
-        return {"run_id": run.id, "user_message": prepared["user"], "assistant_message": prepared["reply"]}
-
     rules: list[dict[str, Any]] = prepared["rules"]
     if mode == "code":
         cwd = projects.project_path(settings.omni_projects_dir, project)
     else:  # agents chat in an empty folder of their own
         cwd = settings.omni_data_dir / "agent-chat"
-        cwd.mkdir(parents=True, exist_ok=True)
+    # The routing only chose among models that take tools when there are any
+    servers = mcp_servers_for(state, prepared["mcp_off"]) if hasattr(provider, "tool_results") else []
+    always = {f"{server['id']}/{tool}" for server in servers for tool in server.get("always_allow", [])}
 
     def decide(permission):
+        if used["agent"] is None:
+            return policy.decide_mcp(permission, rules, settings, always)
         return policy.decide(permission, prepared["approval_mode"], rules, settings, cwd)
 
     def on_session(session_id: str) -> None:
@@ -706,7 +676,7 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
                         store_native(session)
             except Exception:
                 log.exception("storing the session id of %s failed", conversation_id)  # save() retries at the end
-        external_sessions.claim(send_token, agent.id, session_id)
+        external_sessions.claim(used["token"], used["agent"].id, session_id)
 
     def on_turn_id(turn_id: str) -> None:
         native_box["turn"] = turn_id
@@ -721,24 +691,119 @@ async def _send_message(conversation_id: str, body: Send, request: Request, *, c
         except Exception:
             log.exception("storing plan mode of %s failed", conversation_id)
 
-    async def agent_stream(run: Run):
-        if route:
-            yield route_update(body.provider, body.model, route.reason)
-        if prepared["count"]:
-            yield {"sessionUpdate": "handover", "agent": agent.label, "count": prepared["count"]}
-        turn = Turn(conversation_id=conversation_id, mode=mode, cwd=cwd, model=agent_model, text=agent_text,
+    def get_ready() -> None:
+        """For what is in `used`, right before it starts."""
+        if used["agent"] is None:
+            chat, history = used["chat"], prepared["history"] if used["chat"] is provider and used["model"] == body.model else prepared["plain_history"]
+            used["request"] = ChatRequest(model=used["model"], messages=history, system=body.system, effort=used["effort"],
+                                          data_dir=settings.omni_data_dir, web_search=chat_web_search(chat, settings))
+            return
+        if mode == "chat":
+            cwd.mkdir(parents=True, exist_ok=True)
+        if not prepared["temporary"]:
+            used["token"] = external_sessions.begin_send(used["agent"].id, cwd)
+
+    def leave_session(failed: str, following: Agent | None) -> dict[str, Any]:
+        """The agent that gave up has not seen this turn answered: its session is as far as it was before (a new one
+        has seen nothing for sure). Returns what the following agent needs to know."""
+        with state.sessions.begin() as session:
+            conversation = find(session, conversation_id)
+            for record in conversation.agent_sessions:
+                if record.agent == failed:
+                    native, seen = prepared["sessions"].get(failed, (None, 0))
+                    record.synced_seq = seen if record.native_id == native else 0
+            earlier = [message for message in conversation.messages if message.seq < prepared["seq"] - 1]
+            return handed_over(session, conversation, earlier, following, agent_text) if following else {}
+
+    async def move_on(run: Run, item: Any, chat: ChatProvider | None, following: Agent | None, following_model: str) -> None:
+        if used["agent"] is not None:
+            run.set_steer(None)
+            if used["token"]:
+                external_sessions.end_send(used["token"])
+        if used["agent"] is not None or following is not None:
+            prepared.update(await run_in_threadpool(leave_session, used["agent"].id if used["agent"] else "", following))
+        native_box.update(id=prepared["native"] if following else None, turn=None)
+        used.update(provider=item.provider, model=item.model, effort=asked.effort if asked.effort in item.efforts else None,
+                    chat=chat, agent=following, agent_model=following_model, request=None, token=None)
+        get_ready()
+
+    async def answer(run: Run, tools: mcp_tools.ToolSet | None):
+        """One model for the whole reply, tool rounds included. Another one only takes over while nothing has come:
+        no text, no tool call, no question to the user."""
+        spent = 0.0  # by those that gave up
+        for number, following in enumerate([*others, None]):
+            current: Agent | None = used["agent"]
+            begun, cost, handover = False, spent, None
+
+            async def ask(permission):
+                nonlocal begun
+                begun = True
+                return await run.ask(permission)
+
+            if route:
+                yield route_update(used["provider"], used["model"], f"{route.reason} · 混雑・上限のため切り替え" if number else route.reason)
+            if current is None:
+                request_: ChatRequest = used["request"]
+                info = await state.registry.model(used["provider"], used["model"]) if number else model_info
+                if route:
+                    request_.fallback_models = [item.model for item, *_ in others[number:] if item.provider == used["provider"]]
+                stream = (mcp_tools.chat_with_tools(used["chat"], request_, info, tools, ask) if tools is not None
+                          else used["chat"].stream(request_, info))
+            else:
+                if prepared["count"]:
+                    handover = {"sessionUpdate": "handover", "agent": current.label, "count": prepared["count"]}
+                    if following is None:
+                        yield handover
+                        handover = None
+                stream = current.run(Turn(
+                    conversation_id=conversation_id, mode=mode, cwd=cwd, model=used["agent_model"], text=agent_text,
                     prompt=prepared["prompt"], fresh_prompt=prepared["fresh_prompt"], unseen=prepared["unseen"],
                     earlier=prepared["earlier"], native_session=native_box["id"], temporary=prepared["temporary"],
-                    effort=body.effort, ask_permission=run.ask, on_session=on_session,
+                    effort=used["effort"], ask_permission=ask, on_session=on_session,
                     require_resume=prepared.get("require_resume", False), on_turn_id=on_turn_id,
                     on_input_ready=run.set_steer, attachments=agent_files,
-                    plan=mode == "code" and prepared.get("plan_mode", False), on_plan=on_plan)
-        async for update in agent.run(turn):
-            yield update
+                    plan=mode == "code" and prepared.get("plan_mode", False), on_plan=on_plan))
+            try:
+                async for update in stream:
+                    kind = update.get("sessionUpdate")
+                    if kind == "usage_update":
+                        if isinstance(update.get("costUsd"), (int, float)):
+                            cost = spent + update["costUsd"]
+                            update = {**update, "costUsd": cost}
+                        yield update
+                        continue
+                    if current is None and kind == "tool_call" and update.get("status") == "failed" and str(update.get("title")).startswith("MCP: "):
+                        if not number:  # said once, before the first model was asked
+                            yield update
+                        continue
+                    begun = True
+                    if handover:  # not before it is sure that this agent answers
+                        yield handover
+                        handover = None
+                    yield update
+                return
+            except ProviderError as exc:
+                told = any(data.get("sessionUpdate") == "user_message_chunk" for _, name, data in run.events if name == "update")
+                if following is None or begun or told or exc.code not in FALLBACK_CODES:
+                    raise
+                log.info("routing moves on from %s/%s: %s", used["provider"], used["model"], exc.code)
+            finally:
+                if close := getattr(stream, "aclose", None):
+                    await close()  # a reply stopped here must not keep its connection open
+            spent = cost
+            await move_on(run, *following)
 
-    if not prepared["temporary"]:
-        send_token = external_sessions.begin_send(agent.id, cwd)
-    run = runs.start(conversation_id, reply_id, agent_stream, save, decide=decide, budget=run_budget)
+    async def reply_stream(run: Run):
+        if not servers:
+            async for update in answer(run, None):
+                yield update
+            return
+        async with mcp_tools.ToolSet(servers, load_secret(settings)) as tools:
+            async for update in answer(run, tools):
+                yield update
+
+    get_ready()
+    run = runs.start(conversation_id, reply_id, reply_stream, save, decide=decide, budget=run_budget)
     run.after_finish = after_finish
     run.rules = rules
     return {"run_id": run.id, "user_message": prepared["user"], "assistant_message": prepared["reply"]}
@@ -774,44 +839,79 @@ async def compact_context(conversation_id: str, body: CompactContext, request: R
             previous = conversation.context if context_state.valid(conversation.context, messages) else None
             text = previous["text"] if previous and previous["through_seq"] <= through else ""
             source = context_state.source_text([m for m in prefix if not text or m.seq > previous["through_seq"]])
+    order = [(body.provider, body.model)]
     if body.provider == routing.ROUTER:
         try:  # a summary is easy work: a light model
             chosen = await routing.choose(state, routing.Need(role="compact", text=source[:24000]), body.model)
         except routing.NoRoute as exc:
             raise HTTPException(400, exc.message) from exc
-        body = body.model_copy(update={"provider": chosen.target.provider, "model": chosen.target.model})
-    provider = state.registry.get(body.provider)
-    agent = state.agents.get(body.provider) if body.provider in (*DIRECT_AGENTS, "agy") else None
-    if not provider and not (agent and agent.installed()):
+        order = [item.key for item in (chosen.target, *chosen.fallbacks[:MAX_FALLBACKS])]
+
+    def summarizer(provider_id: str) -> tuple[ChatProvider | None, Agent | None]:
+        agent = state.agents.get(provider_id) if provider_id in (*DIRECT_AGENTS, "agy") else None
+        return state.registry.get(provider_id), agent if agent and agent.installed() else None
+
+    order = [key for key in order if any(summarizer(key[0]))]
+    if not order:
         raise HTTPException(400, "要約に使える実行元を選んでください")
     if len(source) > 1_000_000:
         raise HTTPException(400, "履歴が大きすぎます。会話を分岐して範囲を小さくしてください")
     usage: dict[str, Any] = {"inputTokens": 0, "outputTokens": 0}
+    limit = BudgetTracker(RunBudget().effective(global_max_cost_usd=state.settings.omni_run_max_cost_usd))
+    written_by = order[0]
+
     async def deny(_):
         return Decision("deny", message="Summarization only; tools are disabled.")
+
+    def check_cost(turn: dict[str, Any] | None = None, *, starting: bool = False) -> None:
+        """The limit is for the whole summary, like for a reply."""
+        if stopped := limit.check_cost(add_usage(dict(usage), turn).get("costUsd"), starting=starting):
+            raise HTTPException(400, f"{stopped.message}。元の履歴は保持されています")
+
+    async def summarize(key: tuple[str, str], prompt: str) -> tuple[str, dict[str, Any]]:
+        provider, agent = summarizer(key[0])
+        if provider:
+            query = ChatRequest(model=key[1], messages=[{"role": "user", "content": prompt}])
+            stream = provider.stream(query, await state.registry.model(*key))
+        else:
+            cwd = state.settings.omni_data_dir / "agent-chat"
+            cwd.mkdir(parents=True, exist_ok=True)
+            turn = Turn(conversation_id=conversation_id, mode="chat", cwd=cwd, model=key[1],
+                text=prompt, prompt=prompt, fresh_prompt=prompt, unseen=[], earlier=[], native_session=None,
+                temporary=True, effort=None, ask_permission=deny, on_session=lambda _: None)
+            stream = agent.run(turn)
+        result, seen = "", {}  # an agent reports its usage again and again: the newest numbers count
+        try:
+            async for update in stream:
+                if update.get("sessionUpdate") == "agent_message_chunk":
+                    result += update.get("content", {}).get("text", "")
+                elif update.get("sessionUpdate") == "usage_update":
+                    seen = blocks.merge_usage(seen, update)
+                    check_cost(seen)
+        finally:
+            add_usage(usage, seen)  # also what an answer that broke off has cost
+            if close := getattr(stream, "aclose", None):
+                await close()
+        return result, seen
+
     try:
         async with asyncio.timeout(600):
             for offset in range(0, len(source), 24000):
                 prompt = context_state.SUMMARY_INSTRUCTIONS + "\n\nExisting handover:\n" + text + "\n\nTranscript continuation:\n" + source[offset:offset + 24000]
-                if provider:
-                    query = ChatRequest(model=body.model, messages=[{"role": "user", "content": prompt}])
-                    stream = provider.stream(query, await state.registry.model(body.provider, body.model))
-                else:
-                    cwd = state.settings.omni_data_dir / "agent-chat"
-                    cwd.mkdir(parents=True, exist_ok=True)
-                    turn = Turn(conversation_id=conversation_id, mode="chat", cwd=cwd, model=body.model,
-                        text=prompt, prompt=prompt, fresh_prompt=prompt, unseen=[], earlier=[], native_session=None,
-                        temporary=True, effort=None, ask_permission=deny, on_session=lambda _: None)
-                    stream = agent.run(turn)
-                result = ""
-                async for update in stream:
-                    if update.get("sessionUpdate") == "agent_message_chunk":
-                        result += update.get("content", {}).get("text", "")
-                    elif update.get("sessionUpdate") == "usage_update":
-                        add_usage(usage, update)
+                while True:
+                    check_cost(starting=True)
+                    try:
+                        result, seen = await summarize(order[0], prompt)
+                        break
+                    except ProviderError as exc:
+                        if len(order) == 1 or exc.code not in FALLBACK_CODES:
+                            raise
+                        log.info("the summary moves on from %s/%s: %s", *order[0], exc.code)
+                        order.pop(0)  # the others go on with the rest, too
                 if not result.strip() or len(result) > 12000:
                     raise HTTPException(502, "要約を生成できませんでした。元の履歴は保持されています")
                 text = result.strip()
+                written_by = (order[0][0], routing.answered(state, *order[0], seen))
     except HTTPException:
         raise
     except Exception as exc:
@@ -824,7 +924,7 @@ async def compact_context(conversation_id: str, body: CompactContext, request: R
                     or conversation.context != previous_context):
                 raise HTTPException(409, "処理中に会話が更新されました。もう一度圧縮してください")
             conversation.context = {"text": text, "through_seq": through,
-                "fingerprint": context_state.fingerprint(prefix), "provider": body.provider, "model": body.model,
+                "fingerprint": context_state.fingerprint(prefix), "provider": written_by[0], "model": written_by[1],
                 "usage": usage, "created_at": now_ms(), "source_chars": len(context_state.source_text(prefix))}
             # Native replay is derived from the old prefix; rebuild it from the new portable summary.
             conversation.native_context = None

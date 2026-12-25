@@ -130,7 +130,7 @@ def check_routing(env: Settings, values: dict[str, Any]) -> dict[str, Any]:
         if value is None:
             continue
         if field == "profile":
-            if value not in PROFILES:
+            if not isinstance(value, str) or value not in PROFILES:
                 raise SettingError(field, "ルーティングの方針が正しくありません")
         elif field in ("prefer_subscription", "prefer_local"):
             if not isinstance(value, bool):
@@ -143,7 +143,7 @@ def check_routing(env: Settings, values: dict[str, Any]) -> dict[str, Any]:
                 if target is None:
                     continue
                 names = (target.get("provider"), target.get("model")) if isinstance(target, dict) else (None, None)
-                if not all(isinstance(name, str) and 0 < len(name) <= 200 for name in names) or names[0] == "router":
+                if not all(isinstance(name, str) and 0 < len(name) <= 200 and name.isprintable() for name in names) or names[0] == "router":
                     raise SettingError(field, "難しさごとのモデルの指定が正しくありません")
                 tiers[tier] = {"provider": names[0], "model": names[1]}
             value = tiers
@@ -180,7 +180,7 @@ def apply_routing(settings: Settings, env: Settings, values: dict[str, Any]) -> 
     settings.omni_openrouter_sort = values.get("openrouter_sort", env.omni_openrouter_sort)
     own, limit = values.get("openrouter_max_price") or {}, env.openrouter_max_price() or {}
     price = [tighter(own.get(key), limit.get(key)) for key in ("prompt", "completion")]
-    settings.omni_openrouter_max_price = ",".join(f"{value:.6f}" for value in price) if all(price) else ""
+    settings.omni_openrouter_max_price = ",".join(repr(float(value)) for value in price) if all(price) else ""
 
 
 def routing(settings: Settings, env: Settings, values: dict[str, Any]) -> dict[str, Any]:

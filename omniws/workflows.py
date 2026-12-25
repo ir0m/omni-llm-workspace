@@ -9,7 +9,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import select
@@ -24,7 +24,7 @@ from .engine.graph import StateGraphRunner, StepRecord, WorkflowSnapshot
 from .engine.harness import BudgetExceededError, BudgetTracker, RunBudget, VerifyContract, VerifyResult, add_usage, git_state_hash, run_verify
 from .engine.loop import TurnOutcome
 from .engine.presets import ModelTarget, build_preset_graph
-from .engine.router import FALLBACK_CODES, MAX_FALLBACKS
+from .engine.router import FALLBACK_CODES, MAX_FALLBACKS, same_model
 from .events import route_update
 from .files import FileError, ProjectFiles
 from .models import AppSetting, Conversation, WorkflowRun, WorkflowStep
@@ -280,20 +280,31 @@ class AppWorkflowRuntime:
             mode="code" if mode in ("code", "verify") else "chat", text=prompt, role=routing.ROLES.get(node, node),
             # The verifier's "attempt" counts its rounds; only a try after a failed check calls for more
             attempt=int(metadata.get("attempt") or 1), escalate=bool(metadata.get("escalate")),
-            exclude_models=tuple(metadata.get("exclude_models") or ()))
+            exclude_models=tuple(metadata.get("exclude_models") or ()), checked=bool(metadata.get("checked")))
         try:
             route = await routing.choose(self.state, need, target.model)
         except routing.NoRoute as exc:
             return TurnOutcome(status="error", error={"code": "no_route", "message": exc.message})
-        reason = route.reason
+        reason, before = route.reason, {}
         for number, chosen in enumerate([route.target, *route.fallbacks[:MAX_FALLBACKS]]):
             if number:
-                reason = f"{route.reason} · 混雑・上限のため切り替え"
+                reason = f"{route.reason} · {why}"
             effort = target.effort if target.effort in chosen.efforts else None
             outcome = await self._run_turn(target=ModelTarget(chosen.provider, chosen.model, effort), reason=reason, **given)
-            if not (outcome.status == "error" and outcome.untouched and (outcome.error or {}).get("code") in FALLBACK_CODES):
+            answered_by = str(outcome.usage.get("resolvedModel") or chosen.model)
+            if outcome.status == "error" and outcome.untouched and (outcome.error or {}).get("code") in FALLBACK_CODES:
+                why = "混雑・上限のため切り替え"
+            elif outcome.status == "complete" and need.exclude_models and same_model(answered_by, need.exclude_models[-1]["model"]):
+                # The service had another model answer than the one it was asked for: its own work is no check
+                why = "実装と同じモデルが答えたため切り替え"
+                outcome = TurnOutcome(status="error", usage=outcome.usage, error={
+                    "code": "same_model", "message": f"実装と同じモデル（{answered_by}）が答えたため、確認として使えません。別のモデルを担当に選んでください"})
+            else:
                 break
-        return outcome
+            before = add_usage(before, outcome.usage)  # paid for all the same
+        else:
+            return replace(outcome, usage={**outcome.usage, **before})
+        return replace(outcome, usage={**outcome.usage, **add_usage(before, outcome.usage)})
 
     async def _run_turn(
         self,

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..pricing import Price, base_name
@@ -37,7 +37,8 @@ _HEAVY = re.compile(r"\b(opus|fable|mythos|astra|carbon|pro|ultra|max)\b")
 _LIGHT = re.compile(r"\b(haiku|luna|mini|nano|lite|flash|small|tiny|instant|low)\b")
 _STANDARD = re.compile(r"\b(sonnet|sol|terra|neon|hydrogen|helium|medium)\b")
 _SIZE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)b\b")
-_CODE = re.compile(r"```|^\s*(?:def |class |import |from \w+ import|function |const |#include|SELECT )|\w+\.(?:py|ts|tsx|js|go|rs|java|c|cpp|sql)\b"
+# Matched against whole messages: nothing in them may start a run it has to scan again from each of its characters
+_CODE = re.compile(r"```|^[^\S\n]*(?:def |class |import |from \w+ import|function |const |#include|SELECT )|(?<=\w)\.(?:py|ts|tsx|js|go|rs|java|c|cpp|sql)\b"
                    r"|コード|関数|スクリプト|実装|テストを|バグ", re.M)
 _REASONING = re.compile(r"設計|証明|原因|最適|比較し|検討|分析|戦略|アーキテクチャ|リファクタ|トレードオフ|デバッグ|計画を|脆弱|並行処理|数学"
                         r"|\b(?:architect\w*|design|prove|proof|derive|analy[sz]e|debug|refactor|optimi[sz]e|trade-?offs?|root cause|strategy|step by step)\b", re.I)
@@ -61,6 +62,7 @@ class Candidate:
     price: Price | None = None
     usage: dict[str, Any] | None = None  # the plan's windows
     automatic: bool = True  # False: only when the user named it for a tier
+    open: bool = False  # a router of the service: which model answers is only known afterwards
 
     @property
     def key(self) -> tuple[str, str]:
@@ -100,6 +102,7 @@ class Need:
     escalate: bool = False  # a check sent the work back
     # {"provider", "model"} that wrote what is to be checked, the latest last: never that one, better none of them
     exclude_models: tuple[dict[str, str], ...] = ()
+    checked: bool = False  # another model checks this work afterwards, so it has to be known which one did it
     avoid: tuple[tuple[str, str], ...] = ()  # did not answer just now
     previous: tuple[str, str] | None = None  # what answered in this conversation so far
     keep_previous: bool = False  # Code: the agent's session is worth more than a better fit
@@ -203,6 +206,10 @@ def _fits(candidate: Candidate, need: Need) -> bool:
     """Hard limits: what fails here could not take the turn at all."""
     if need.mode not in candidate.modes or quota(candidate) == "out":
         return False
+    if need.mode == "chat" and need.mcp_tools and not candidate.tools:
+        return False
+    if candidate.open and (need.checked or need.exclude_models):
+        return False  # it could turn out to be the very model it has to differ from
     if need.mode == "chat" and not need.attachments <= candidate.attachments:
         return False
     if "image" in need.attachments and need.mode == "chat":
@@ -243,27 +250,24 @@ def _order(candidate: Candidate, tier: str, need: Need, config: RoutingConfig, p
             tight, not pinned, not first, fit, billing, _cost(candidate), candidate.key)
 
 
-def _capable(candidates: Iterable[Candidate], need: Need, config: RoutingConfig) -> tuple[list[Candidate], bool]:
-    """Those that can take the turn, and whether MCP tools had to be left out for it."""
+def _capable(candidates: Iterable[Candidate], need: Need, config: RoutingConfig) -> list[Candidate]:
     named = set(config.tiers.values())
-    fitting = [item for item in candidates if (item.automatic or item.key in named) and _fits(item, need)]
-    if need.mcp_tools and need.mode == "chat":
-        with_tools = [item for item in fitting if item.tools]
-        return (with_tools, False) if with_tools else (fitting, True)
-    return fitting, False
+    return [item for item in candidates if (item.automatic or item.key in named) and _fits(item, need)]
 
 
-def _nothing(candidates: list[Candidate], need: Need) -> NoRoute:
+def _nothing(candidates: list[Candidate], need: Need, config: RoutingConfig) -> NoRoute:
     if not candidates:
         return NoRoute("自動ルーティングで使えるモデルがありません。設定でAPIキーやサブスクを有効にしてください")
     if need.exclude_models:
         return NoRoute("実装と別のモデルがないため、確認の担当を選べません。別のモデルを使えるようにするか、担当を直接選んでください")
+    if need.mcp_tools and need.mode == "chat" and _capable(candidates, replace(need, mcp_tools=False), config):
+        return NoRoute("MCPのツールを使えるモデルがありません。この会話のMCPをオフにするか、モデルを直接選んでください")
     if need.attachments and need.mode == "chat":
         return NoRoute("この添付を受け取れるモデルがありません。モデルを直接選ぶか、添付を外してください")
     return NoRoute("この内容を受け取れるモデルがありません（サブスクの残量切れ、または長さの上限）。モデルを直接選んでください")
 
 
-def _why(candidate: Candidate, tier: str, need: Need, config: RoutingConfig, profile: str, candidates: list[Candidate], no_tools: bool) -> str:
+def _why(candidate: Candidate, tier: str, need: Need, config: RoutingConfig, profile: str, candidates: list[Candidate]) -> str:
     parts = [PROFILES[profile][0]]
     if need.role == "compact":
         parts.append("要約")
@@ -283,8 +287,6 @@ def _why(candidate: Candidate, tier: str, need: Need, config: RoutingConfig, pro
         parts.append("実装とは別のモデル")
     if need.avoid:
         parts.append("直前に使えなかったモデルを避けた")
-    if no_tools:
-        parts.append("MCPは使えません")
     return " · ".join(parts)
 
 
@@ -293,9 +295,9 @@ def choose(candidates: Iterable[Candidate], need: Need, config: RoutingConfig, p
     everything = list(candidates)
     profile = profile if profile in PROFILES else config.profile if config.profile in PROFILES else DEFAULT_PROFILE
     tier = wanted_tier(need, profile)
-    capable, no_tools = _capable(everything, need, config)
+    capable = _capable(everything, need, config)
     if not capable:
-        raise _nothing(everything, need)
+        raise _nothing(everything, need, config)
     ordered = sorted(capable, key=lambda item: _order(item, tier, need, config, profile))
     reason = ""
     kept = next((item for item in ordered if item.key == need.previous), None)
@@ -308,12 +310,12 @@ def choose(candidates: Iterable[Candidate], need: Need, config: RoutingConfig, p
             ordered.insert(0, kept)
             reason = f"{PROFILES[profile][0]} · 同じ会話のため継続"
     target = ordered[0]
-    return Route(target, tier, reason or _why(target, tier, need, config, profile, everything, no_tools), tuple(ordered[1:]))
+    return Route(target, tier, reason or _why(target, tier, need, config, profile, everything), tuple(ordered[1:]))
 
 
 def can_check(candidates: Iterable[Candidate], config: RoutingConfig, mode: str, author: str | None = None) -> bool:
     """Whether another model is at hand to check the work in `mode`, whichever one did it (`author`, if already known)."""
     everything = list(candidates)
-    authors = [author] if author else [item.model for item in _capable(everything, Need(mode="code"), config)[0]]
-    checkers = _capable(everything, Need(mode=mode), config)[0]
-    return all(any(not same_model(item.model, name) for item in checkers) for name in authors)
+    authors = [author] if author else [item.model for item in _capable(everything, Need(mode="code", checked=True), config)]
+    checkers = [item for item in _capable(everything, Need(mode=mode), config) if not item.open]
+    return bool(authors) and all(any(not same_model(item.model, name) for item in checkers) for name in authors)

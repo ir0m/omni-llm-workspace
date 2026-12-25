@@ -9,6 +9,7 @@ OpenRouter is not here: it lists its prices itself and reports the cost of each 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
@@ -88,6 +89,17 @@ def base_name(model: str) -> str:
     """One name for a model however it is reached: no vendor in front, no date or variant behind."""
     name = model.strip().lower().removeprefix("models/").rsplit("/", 1)[-1].split(":", 1)[0]
     return _DATED.sub("", name).replace(".", "-")
+
+
+def as_listed(answered_by: str, names: Iterable[str]) -> str:
+    """The name to ask for the model that answered: one of `names` where it is the same model of the same vendor
+    (the service may add a date, or leave a variant such as `:free` out), else what the service called it."""
+    def plain(name: str) -> tuple[str, str]:
+        return name.lower().rpartition("/")[0], base_name(name)
+    listed = list(names)
+    if answered_by in listed:
+        return answered_by
+    return next((name for name in listed if plain(name) == plain(answered_by)), answered_by)
 
 
 def lookup(provider: str, model: str, today: date | None = None) -> Price | None:

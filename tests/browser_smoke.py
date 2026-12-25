@@ -556,8 +556,10 @@ def routing_steps(page, base: str, artifacts: Path, project: Path) -> None:
     button(page, "送信").click()
     expect(why).to_have_count(2)
     expect(why.last).to_contain_text("混雑・上限のため切り替え", timeout=10000)
-    expect(page.get_by_text("こんにちは、世界").filter(visible=True)).to_be_visible()
-    expect(page.get_by_text("Fake fake").filter(visible=True).first).to_be_visible()
+    # The next in the order is a subscription's CLI: it gets the conversation so far, and the reply names it
+    expect(page.get_by_text("ok:gemini-4-neon", exact=False).filter(visible=True)).to_be_visible()
+    expect(page.get_by_text("Antigravity（agy） に引き継ぎ（発言2件）", exact=False).filter(visible=True)).to_be_visible()
+    expect(page.get_by_text("· Antigravity（", exact=False).filter(visible=True).first).to_be_visible()
     expect(shown(page, "実行元")).to_have_value("router")
     page.screenshot(path=str(artifacts / "routing-chat.png"))
     page.set_viewport_size(phone)

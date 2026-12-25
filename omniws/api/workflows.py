@@ -141,6 +141,9 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         if modes:
             known, preferences = await routing.candidates(state), await routing.config(state)
             author = None if body.coder.provider == routing.ROUTER else body.coder.model
+            unknown = body.coder.provider != routing.ROUTER and routing.is_open(body.coder.provider, body.coder.model)
+            if unknown:
+                raise HTTPException(status_code=400, detail="実装するモデルが OpenRouter 任せだと、確認の担当を別のモデルにできるか分かりません。実装するモデルを指定するか、確認の担当を直接選んでください")
             if not all(can_check(known, preferences, mode, author) for mode in modes):
                 raise HTTPException(status_code=400, detail="自動ルーティングでの確認には、実装とは別のモデルが必要です。使えるモデルを増やすか、担当を直接選んでください")
 

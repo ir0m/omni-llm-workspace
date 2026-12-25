@@ -15,9 +15,9 @@ from . import app_settings
 from .agents.opencode import FREE
 from .engine import router
 from .engine.router import ROUTER, Candidate, Need, NoRoute, Route, RoutingConfig
-from .pricing import Price, known, lookup
+from .pricing import Price, as_listed, known, lookup
 
-__all__ = ["ROUTER", "Need", "NoRoute", "Route", "candidates", "choose", "config", "entry"]
+__all__ = ["ROUTER", "Need", "NoRoute", "Route", "candidates", "choose", "config", "answered", "entry", "is_open"]
 # A graph calls these nodes differently, but they do the same work
 ROLES = {"coder_verify": "coder", "fanout": "coder"}
 # Services whose lists hold hundreds of models of every kind: only those with a known price are chosen by itself
@@ -42,9 +42,25 @@ def _price(item: dict[str, Any], model: dict[str, Any]) -> Price | None:
     return None
 
 
+def is_open(provider: str, model: str, dynamic: bool = False) -> bool:
+    """Whether the service itself decides which model answers. By name too: with OMNI_MODELS_* the list may not say it."""
+    return dynamic or (provider == "openrouter" and model.lower().startswith(("openrouter/", "@preset/")))
+
+
+def answered(state: Any, provider: str, model: str, usage: dict[str, Any] | None, others: list[str] | None = None) -> str:
+    """The model that really answered. Only OpenRouter takes another one than it was asked for; elsewhere the name
+    in a reply may be a dated one, or the path of a local file."""
+    named = (usage or {}).get("resolvedModel")
+    if provider != "openrouter" or not named:
+        return model
+    listing = state.registry.cache.get(provider)
+    known_names = sorted((info.id for info in listing.models), key=lambda name: ":" in name) if listing else []
+    return as_listed(str(named), [model, *(others or []), *known_names])
+
+
 def _automatic(state: Any, item: dict[str, Any], model: dict[str, Any]) -> bool:
     """Whether the model may be chosen without the user having named it."""
-    if item["id"] == FREE or model.get("dynamic") or str(model["id"]).endswith(":free"):
+    if item["id"] == FREE or is_open(item["id"], str(model["id"]), bool(model.get("dynamic"))) or str(model["id"]).endswith(":free"):
         return False  # free offers may use what they are sent; a router of the service decides on its own
     if item["id"] not in LISTED or state.settings.fixed_models(item["id"]):
         return True
@@ -73,7 +89,8 @@ async def candidates(state: Any, overview: list[dict[str, Any]] | None = None) -
                 modes=frozenset(item["modes"]), attachments=frozenset(kinds), vision=True if agent else model.get("vision"),
                 tools=hasattr(provider, "tool_results") and (info is None or info.tools is not False),
                 context_window=model.get("context_window"), efforts=tuple(model.get("efforts") or ()), price=_price(item, model),
-                usage=item.get("usage"), automatic=_automatic(state, item, model)))
+                usage=item.get("usage"), automatic=_automatic(state, item, model),
+                open=is_open(item["id"], str(model["id"]), bool(model.get("dynamic")))))
     return found
 
 

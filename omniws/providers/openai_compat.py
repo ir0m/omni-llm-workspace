@@ -11,7 +11,7 @@ import httpx2 as httpx
 
 from ..attachments import expand
 from ..events import Update, message_chunk, thought_chunk, usage_update
-from ..pricing import Price, cost as list_cost, lookup
+from ..pricing import Price, as_listed, cost as list_cost, lookup
 from .base import ChatRequest, ModelInfo, ProviderError, error_for_status
 
 TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
@@ -187,6 +187,10 @@ class OpenAICompatProvider:
                     arguments = {}
                 request.tool_calls.append({"id": call["id"], "name": call["name"],
                                            "arguments": arguments if isinstance(arguments, dict) else {}})
+            if self.id == "openrouter":  # the results go back to the model that asked for them, not to a new choice
+                if answered_by:
+                    request.model = as_listed(str(answered_by), [request.model, *request.fallback_models])
+                request.fallback_models = []
         usage = usage or {}
         prompt_details = usage.get("prompt_tokens_details") or {}
         completion_details = usage.get("completion_tokens_details") or {}

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from pathlib import Path
 
+import httpx2 as httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,6 +17,7 @@ from omniws.events import message_chunk, usage_update
 from omniws.main import create_app
 from omniws.pricing import Price, cost, lookup
 from omniws.providers.base import ModelInfo, ProviderError
+from omniws.providers.openai_compat import OpenAICompatProvider
 from omniws.providers.registry import Registry
 
 from .conftest import PASSWORD, FakeProvider, make_settings, read_events
@@ -99,8 +102,27 @@ def test_mcp_tools_need_a_model_that_can_call_them():
     able = api("claude-opus-5-6", tools=True)
     need = Need(text="こんにちは", mcp_tools=True)
     assert picked([HAIKU, plan(), able], need) == "claude-opus-5-6"
-    route = choose([HAIKU], need, RoutingConfig())  # an answer without tools is better than none, but it says so
-    assert route.target is HAIKU and "MCPは使えません" in route.reason
+    with pytest.raises(NoRoute, match="MCP"):
+        choose([HAIKU], need, RoutingConfig())
+
+
+def test_sizing_up_a_text_takes_time_in_proportion_to_its_length():
+    for text in ("あ", "a", "\n", " ", " \n", "a.", "0"):
+        started = time.perf_counter()
+        difficulty(text * (200_000 // len(text)))
+        assert time.perf_counter() - started < 1, repr(text)  # it was minutes: every start was scanned to the end again
+    assert difficulty("main.py を見て") == difficulty("\n\n  def f():") == "standard" and difficulty(".py") == "light"
+
+
+def test_a_model_the_service_picks_is_never_part_of_a_check():
+    auto = api("openrouter/auto", "openrouter", automatic=False, price=None, open=True)
+    pinned = RoutingConfig(tiers={"standard": auto.key})
+    wrote = ({"provider": "openrouter", "model": "anthropic/claude-haiku-5.5"},)
+    assert choose([*APIS, auto], Need(text="この関数を直して"), pinned).target is auto
+    review = choose([*APIS, auto], Need(role="evaluator", exclude_models=wrote), pinned)
+    assert review.target is SONNET and auto not in review.fallbacks
+    assert auto not in (route := choose([*APIS, auto], Need(role="coder", mode="code", checked=True), pinned)).fallbacks and route.target is not auto
+    assert not can_check([SONNET, auto], pinned, "chat") and not can_check([auto], pinned, "chat") and can_check([*APIS, auto], pinned, "chat")
 
 
 def test_a_conversation_keeps_its_model_unless_it_gets_much_harder():
@@ -193,8 +215,14 @@ class Coder:
 
     id = label = "opencode"
 
-    def __init__(self) -> None:
+    def __init__(self, id: str = "opencode") -> None:
+        self.id = self.label = id
         self.models: list[str] = []
+        self.turns: list = []
+        self.down: dict[str, ProviderError] = {}
+
+    async def list_models(self):
+        return [ModelInfo(id="gpt-6.2-sol", name="gpt-6.2-sol")]
 
     def installed(self) -> bool:
         return True
@@ -208,6 +236,11 @@ class Coder:
 
     async def run(self, turn):
         self.models.append(turn.model)
+        self.turns.append(turn)
+        turn.on_session(turn.native_session or f"{self.id}-session")
+        if failure := self.down.get(turn.model):
+            yield {"sessionUpdate": "usage_update", "costUsd": 0.01}
+            raise failure
         (turn.cwd / "work.txt").write_text(f"{len(self.models)}\n")
         yield message_chunk("できました")
         yield {"sessionUpdate": "usage_update", "costUsd": 0.02}
@@ -316,6 +349,110 @@ def test_code_stays_with_the_model_it_started_with(make, coder):
     assert len(coder.models) == 2 and coder.models[0] == coder.models[1] == f"{first['provider']}/{first['model']}"
 
 
+def test_code_moves_on_when_a_model_does_not_answer(make, coder):
+    client = make()
+    code = client.post("/api/conversations", json={"mode": "code", "project": "app"}).json()["id"]
+    first = ask(client, code, "ファイルを直して")
+    ref = f"{first['provider']}/{first['model']}"
+    coder.down[ref] = ProviderError("rate_limit", "混雑")
+    reply = ask(client, code, "続けて")
+    assert reply["status"] == "complete" and coder.models[1] == ref and coder.models[2] == f"{reply['provider']}/{reply['model']}" != ref
+    assert "切り替え" in reply["usage"]["routeReason"] and reply["usage"]["costUsd"] == pytest.approx(0.03)  # both were paid for
+    assert [turn.native_session for turn in coder.turns] == [None, "opencode-session", "opencode-session"]
+    assert coder.turns[1].prompt == coder.turns[2].prompt == "続けて"  # the first turn is known to that session
+    new = client.post("/api/conversations", json={"mode": "code", "project": "app"}).json()["id"]
+    assert ask(client, new, "ファイルを直して")["status"] == "complete"
+    coder.down = {model: ProviderError("bad_request", "だめ") for model in coder.models}
+    count = len(coder.models)
+    assert ask(client, new, "続けて")["error"]["code"] == "bad_request" and len(coder.models) == count + 1
+
+
+class Codex(Coder):
+    account = {"planType": "plus"}
+
+    async def refresh_account(self, force=False):
+        pass
+
+    def usage(self):
+        return None
+
+
+def test_a_reply_moves_between_agents_and_services(make, services):
+    client = make()
+    codex = Codex("codex")
+    client.app.state.agents["codex"] = codex
+    codex.down["gpt-6.2-sol"] = ProviderError("rate_limit", "上限")
+    chat = new_conversation(client)
+    client.put("/api/settings/routing", json={"tiers": {"light": {"provider": "codex", "model": "gpt-6.2-sol"}}})
+    ask(client, chat, "q1", profile="cost_min")
+    reply = ask(client, chat, "q2", profile="balanced")
+    assert codex.models and reply["status"] == "complete" and reply["provider"] != "codex" and reply["agent"] is None
+    assert not [block for block in reply["content"] if block["type"] == "handover"]  # nothing was handed over in the end
+    sent = services[reply["provider"]].requests[-1].messages
+    assert [turn["role"] for turn in sent] == ["user", "assistant", "user"] and sent[-1]["content"] == "q2"
+    codex.down.clear()  # what it missed is handed to it later
+    ask(client, chat, "q3", profile="balanced")
+    ask(client, chat, "q4", profile="sub_first")
+    assert codex.turns[-1].text == "q4" and "q2" in codex.turns[-1].prompt and "q3" in codex.turns[-1].prompt
+
+
+def long_chat(client) -> str:
+    """About 84,000 characters: four pieces for a summary."""
+    chat = new_conversation(client)
+    for number in range(4):
+        ask(client, chat, f"{number}" + "あ。" * 21_000 if number < 2 else "次")
+    return chat
+
+
+def compact(client, chat: str, **more):
+    return client.post(f"/api/conversations/{chat}/context", json={"provider": "router", "model": "balanced", "keep_turns": 1, **more})
+
+
+def test_a_summary_stops_at_the_cost_limit(make, services):
+    client = make()
+    chat = long_chat(client)
+    for limit, calls in ((0.005, 1), (0.02, 2)):
+        client.put("/api/settings/routing", json={"max_cost_usd": limit})
+        for service in services.values():
+            service.requests.clear()
+        made = compact(client, chat)
+        assert made.status_code == 400 and "費用" in made.json()["detail"]
+        assert sum(len(service.requests) for service in services.values()) == calls
+        assert client.get(f"/api/conversations/{chat}").json()["context"] is None
+    client.put("/api/settings/routing", json={"max_cost_usd": 1})
+    assert compact(client, chat).json()["usage"]["costUsd"] == pytest.approx(0.04)
+
+
+def test_a_summary_moves_on_when_a_model_does_not_answer(make, services):
+    client = make()
+    chat = long_chat(client)
+    services["anthropic"].down["claude-haiku-5-5"] = ProviderError("rate_limit", "混雑")
+    asked = len(services["anthropic"].requests)
+    made = compact(client, chat)
+    assert made.status_code == 200 and (made.json()["provider"], made.json()["model"]) == ("openai", "gpt-6-luna")
+    assert len(services["anthropic"].requests) == asked + 1  # not asked again for the next piece
+    services["openai"].down["gpt-6-luna"] = ProviderError("rate_limit", "混雑")
+    client.delete(f"/api/conversations/{chat}/context")
+    assert compact(client, chat, provider="openai", model="gpt-6-luna").status_code == 502  # chosen by hand: no other
+
+
+def test_only_what_is_sent_counts_for_the_length_of_a_conversation(make, services):
+    services.clear()
+    services["anthropic"] = small = Service("anthropic", ("claude-sonnet-5-6",))
+
+    async def listed():
+        return [ModelInfo(id="claude-sonnet-5-6", name="Sonnet", context_window=4000)]
+    small.list_models = listed
+    client = make()
+    chat = new_conversation(client)
+    for _ in range(3):
+        ask(client, chat, "あ" * 2500)
+    message = {"text": "あ" * 700, "provider": "router", "model": "balanced"}
+    assert client.post(f"/api/conversations/{chat}/messages", json=message).status_code == 400
+    assert compact(client, chat, provider="anthropic", model="claude-sonnet-5-6").status_code == 200
+    assert ask(client, chat, "あ" * 700)["status"] == "complete"
+
+
 def test_a_summary_goes_to_a_light_model(make):
     client = make()
     chat = new_conversation(client)
@@ -355,6 +492,66 @@ def test_one_model_for_all_the_tool_rounds_of_a_reply(make, services):
     assert reply["usage"]["costUsd"] == pytest.approx(0.02) and not services["anthropic"].requests
 
 
+def openrouter(answers: dict[str, str] | None = None, tool_first: bool = False):
+    """OpenRouter behind a mock transport. `answers`: the model that takes over for one that was asked for."""
+    asked: list[dict] = []
+    ids = ("anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            entries = [{"id": id, "supported_parameters": ["tools"], "pricing": {"prompt": f"{price / 1e6:.8f}", "completion": f"{price * 5 / 1e6:.8f}"}}
+                       for id, price in zip(ids, (0.1, 2, 4))]
+            return httpx.Response(200, json={"data": [*entries, {"id": "openrouter/auto", "supported_parameters": ["tools"],
+                                                                 "pricing": {"prompt": "-1", "completion": "-1"}}]})
+        body = json.loads(request.content)
+        asked.append(body)
+        model = (answers or {}).get(body["model"], body["model"])
+        delta = {"content": PASS if "Evaluator" in str(body["messages"]) else "答え"}
+        if tool_first and body["messages"][-1]["role"] != "tool":
+            tool = next(item for item in body["tools"] if item["function"]["name"].endswith("add"))
+            delta = {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": tool["function"]["name"], "arguments": '{"a": 2, "b": 3}'}}]}
+        events = [{"model": model, "choices": [{"delta": delta}]}, {"model": model, "choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.01}}]
+        return httpx.Response(200, content="".join(f"data: {json.dumps(event)}\n\n" for event in events))
+    provider = OpenAICompatProvider("openrouter", "OpenRouter", "api", "https://router.example/v1", "k", transport=httpx.MockTransport(handler))
+    return provider, asked
+
+
+def test_the_model_openrouter_answered_with_is_recorded_and_goes_on(make, services):
+    services.clear()
+    services["openrouter"], asked = openrouter({"anthropic/claude-haiku-5.5": "anthropic/claude-sonnet-5.6-20261101"})
+    client = make()
+    chat = new_conversation(client)
+    reply = ask(client, chat)
+    assert asked[0]["model"] == "anthropic/claude-haiku-5.5" and reply["model"] == "anthropic/claude-sonnet-5.6"  # as it is listed
+    entry = client.get("/api/shared-log").json()["entries"][0]
+    assert entry["meta"]["model"] == "anthropic/claude-sonnet-5.6" and "claude-sonnet-5.6" in entry["summary"]
+    ask(client, chat, "ありがとう")
+    assert asked[1]["model"] == "anthropic/claude-sonnet-5.6"
+
+
+def test_the_results_of_tools_go_to_the_model_that_asked_for_them(make, services):
+    services.clear()
+    services["openrouter"], asked = openrouter({"anthropic/claude-haiku-5.5": "anthropic/claude-sonnet-5.6"}, tool_first=True)
+    client = make(omni_allow_mcp=True, omni_allow_mcp_stdio=True)
+    server = client.post("/api/settings/mcp", json=stdio_server()).json()["servers"][0]
+    client.put(f"/api/settings/mcp/{server['id']}", json={"always_allow": ["add"]})
+    reply = ask(client, new_conversation(client), "計算して")
+    assert reply["status"] == "complete" and len(asked) == 2
+    assert asked[0]["models"][0] == "anthropic/claude-haiku-5.5"
+    assert asked[1]["model"] == "anthropic/claude-sonnet-5.6" and "models" not in asked[1]
+    assert reply["model"] == reply["usage"]["resolvedModel"] == "anthropic/claude-sonnet-5.6"
+
+
+def test_a_chat_with_mcp_needs_a_model_that_takes_tools(make, services):
+    client = make(omni_allow_mcp=True, omni_allow_mcp_stdio=True)
+    server = client.post("/api/settings/mcp", json=stdio_server()).json()["servers"][0]
+    chat, message = new_conversation(client), {"text": "q", "provider": "router", "model": "balanced"}
+    response = client.post(f"/api/conversations/{chat}/messages", json=message)
+    assert response.status_code == 400 and "MCP" in response.json()["detail"] and not services["anthropic"].requests
+    client.patch(f"/api/conversations/{chat}", json={"mcp_off": [server["id"]]})
+    assert ask(client, chat)["status"] == "complete"
+
+
 def test_without_any_model_the_message_is_not_stored(make, services):
     services.clear()
     client = make()
@@ -389,6 +586,17 @@ def test_routing_settings_are_checked_and_never_looser_than_env(make):
     assert client.put("/api/settings/routing", json={"max_cost_usd": None}).json()["values"]["max_cost_usd"] == 2
     client.put("/api/settings/routing", json={"max_cost_usd": 1.5})
     assert make(omni_run_max_cost_usd=1).get("/api/settings/routing").json()["values"]["max_cost_usd"] == 1  # .env got stricter
+
+
+def test_odd_routing_settings_are_refused_and_tiny_prices_kept(make):
+    client = make()
+    for wrong in ({"profile": []}, {"profile": {}}, {"profile": 1}, {"openrouter_sort": []}, {"tiers": []}, {"openrouter_max_price": []},
+                  {"tiers": {"light": {"provider": "openai", "model": "\ud800"}}}, {"max_cost_usd": []}):
+        assert client.put("/api/settings/routing", content=json.dumps(wrong), headers={"Content-Type": "application/json"}).status_code == 400, wrong
+    price = {"prompt": 0.0000001, "completion": 1}
+    assert client.put("/api/settings/routing", json={"openrouter_max_price": price}).json()["values"]["openrouter_max_price"] == price
+    assert client.get("/api/settings/routing").json()["values"]["openrouter_max_price"] == price
+    assert client.app.state.settings.openrouter_preferences() == {"max_price": price}
 
 
 def test_routing_settings_need_a_login(make):
@@ -436,6 +644,28 @@ def test_the_review_is_done_by_another_model_and_the_costs_add_up(make, services
     assert data["state"]["coder_models"][-1]["model"] == used["coder"]
     assert data["usage"]["costUsd"] == pytest.approx(0.04)  # 0.01 + 0.02 + 0.01
     assert all(turn["usage"]["routeReason"] and turn["provider"] != "router" for turn in turns)
+
+
+def test_openrouter_auto_never_reviews_by_the_routing(make, services, coder):
+    services.clear()
+    services["openrouter"], asked = openrouter({"openrouter/auto": "anthropic/claude-haiku-5.5"})
+    client = make()
+    client.put("/api/settings/routing", json={"tiers": {"standard": {"provider": "openrouter", "model": "openrouter/auto"}}})
+    data, turns = graph(client, "plan-code-review", planner=ROUTED, evaluator=ROUTED, coder={"provider": "router", "model": "cost_min"})
+    assert data["status"] == "complete", data
+    used = {turn["node_id"]: turn["usage"]["resolvedModel"] for turn in turns}
+    assert not same_model(used["coder"], used["evaluator"]) and all(body["model"] != "openrouter/auto" for body in asked)
+    direct = {"kind": "plan-code-review", "project": "app", "goal": "直す", "coder": {"provider": "openrouter", "model": "openrouter/auto"}, "evaluator": ROUTED}
+    assert client.post("/api/workflows", json=direct).status_code == 400  # nobody knows yet who will have written it
+
+
+def test_a_review_answered_by_the_author_after_all_does_not_count(make, services, coder):
+    services.clear()
+    services["openrouter"], asked = openrouter({name: "anthropic/claude-haiku-5.5" for name in ("anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6")})
+    data, turns = graph(make(), "plan-code-review", planner=ROUTED, evaluator=ROUTED, coder={"provider": "router", "model": "cost_min"})
+    assert coder.models == ["openrouter/anthropic/claude-haiku-5.5"]
+    assert data["status"] == "failed" and data["error"]["code"] == "same_model"
+    assert data["usage"]["costUsd"] == pytest.approx(0.01 + 0.02 + 0.02)  # the refused answers were paid for, too
 
 
 def test_a_failed_check_brings_a_stronger_model(make, coder):
