@@ -10,7 +10,7 @@
 <img src="https://img.shields.io/badge/SQLite-334155?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite">
 <img src="https://img.shields.io/badge/license-MIT-7c3aed?style=flat-square" alt="MIT License">
 
-[**見る**](#見る) · [**セットアップ**](#セットアップ) · [**設定**](#設定) · [**機能の詳細**](#機能の詳細) · [**運用**](#運用) · [**開発**](#開発テスト)
+[**クイックスタート**](#クイックスタート) · [**見る**](#見る) · [**セットアップ**](#セットアップ) · [**設定**](#設定) · [**機能の詳細**](#機能の詳細) · [**運用**](#運用) · [**開発**](#開発テスト)
 
 </div>
 
@@ -27,6 +27,47 @@
 | **任せて、要所で決める** | 計画 → 実装 → 自動チェック → レビューを図で追い、承認の所だけ判断 |
 | **文書まで一か所で** | Markdown・Typst・LaTeX・PDF・手書き・スライド |
 | **手元に置く** | データは自分のサーバーに保存。パスキー認証と、`.env` を上限にした権限 |
+
+## クイックスタート
+
+[uv](https://docs.astral.sh/uv/)・Python 3.12 以降・Node.js 22 以降を入れた Linux / macOS で、まず同じ PC のブラウザから使い始める手順です。
+
+**1. 入れる**
+
+```sh
+git clone https://github.com/ir0m/omni-llm-workspace.git
+cd omni-llm-workspace
+cp .env.example .env
+uv sync --locked
+(cd web && npm ci && npm run build)
+```
+
+**2. `.env` に書く** — 開く URL と、使う AI をどれか 1 つ。
+
+```ini
+OMNI_PUBLIC_URLS=http://localhost:8300
+ANTHROPIC_API_KEY=...
+```
+
+| 使う AI | 必要なもの |
+|---|---|
+| API | `ANTHROPIC_API_KEY`・`OPENAI_API_KEY`・`GEMINI_API_KEY`・`OPENROUTER_API_KEY` のどれか |
+| ChatGPT のサブスクリプション | Codex CLI で `codex login`（`.env` への記入は不要） |
+| ローカル LLM | `OLLAMA_BASE_URL=http://localhost:11434` など |
+
+**3. 始める** — 登録リンクを発行してから、サーバーを起動。
+
+```sh
+uv run python -m omniws passkey-link
+uv run python -m omniws
+```
+
+表示されたリンク（15 分・1 回限り）をブラウザで開き、パスキーを登録すれば使えます。
+
+> [!NOTE]
+> ファイルの編集と端末は、初期設定ではオフです。使うときは `.env` で `OMNI_ALLOW_FILE_EDIT=true`・`OMNI_ALLOW_TERMINAL=true` にします。
+
+スマホや別の PC から → [ほかの端末から開く](#ほかの端末から開く)　/　Claude などのサブスクリプション → [サブスクリプション CLI](#サブスクリプション-cli)　/　常駐させる → [運用](#運用)
 
 ## 見る
 
@@ -98,31 +139,17 @@ flowchart LR
   - 補助 CLI: `git`、`pdftotext` / `pdftoppm`（PDF 1ページ抽出用）、`typst` / `tectonic`（文書コンパイル用）
   - 各社の API キー、またはローカル LLM サーバー
 
-### インストールとビルド
+### ほかの端末から開く
 
-```sh
-git clone https://github.com/ir0m/omni-llm-workspace.git
-cd omni-llm-workspace
-cp .env.example .env
-uv sync --locked
-(cd web && npm ci && npm run build)
-```
+既定では `127.0.0.1:8300` で待ち受けます。外部へ直接公開せず、[Tailscale Serve](https://tailscale.com/kb/1312/serve) などの HTTPS リバースプロキシ経由で開いてください。
 
-### 起動と初回パスキー登録
-
-```sh
-uv run python -m omniws
-```
-
-既定では `127.0.0.1:8300` で待ち受けます。外部へ直接公開せず、[Tailscale Serve](https://tailscale.com/kb/1312/serve) などの HTTPS リバースプロキシ経由で開いてください（その URL を `.env` の `OMNI_PUBLIC_URLS` に設定します）。
-
-初回ログイン用のパスキー登録リンク（15分間・1回有効）を発行します。
+その URL を `.env` の `OMNI_PUBLIC_URLS` に設定し（カンマ区切りで複数可）、サーバーを再起動してから、登録リンクを発行します。
 
 ```sh
 uv run python -m omniws passkey-link
 ```
 
-表示された URL を登録したい端末で開いてパスキーを作成します。以後はサイドバー下の鍵アイコンから追加・削除できます。
+URL ごとに表示されるリンクのうち、その端末で使うものを開いてパスキーを作成します。以後は設定（歯車）メニューの「パスキー」から追加・削除できます。
 
 ## 設定
 
