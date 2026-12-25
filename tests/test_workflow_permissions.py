@@ -430,3 +430,20 @@ def test_the_inbox_lists_a_graph_at_work(make):
         client.post(f"/api/workflows/{run}/cancel")
         status(client, run, "cancelled")
         until(lambda: client.get("/api/inbox").json()["graphs"], lambda graphs: not graphs)
+
+
+def test_the_rubric_has_to_be_a_readable_file_of_the_project(make):
+    with TestClient(make()) as client:
+        login(client)
+        root = client.app.state.settings.omni_projects_dir / "app"
+        (root / "REVIEW.md").write_text("例外を握りつぶさない")
+        (root / ".env").write_text("SECRET")
+        body = {"kind": "plan-code-review", "project": "app", "goal": "直す", "coder": {"provider": "worker", "model": "m1"}}
+        for path in (".env", "../app/.env", "/etc/hostname", "gone.md"):
+            assert client.post("/api/workflows", json={**body, "rubric_path": path}).status_code == 400
+        # Saved with the check, it is used when the request doesn't say
+        client.put("/api/projects/app/verify-contract", json={"command": "true", "rubric_path": "REVIEW.md"})
+        run = start(client, "plan-code-review", approval_mode="auto", auto_approve=["plan_gate"])
+        status(client, run, "waiting_approval", "failed")
+        assert "例外を握りつぶさない" in next(turn["prompt"] for turn in turns(client, run) if turn["node_id"] == "evaluator")
+        assert client.get(f"/api/workflows/{start(client, 'plan-code-review', rubric_path='')}").json()["config"]["rubric_path"] is None

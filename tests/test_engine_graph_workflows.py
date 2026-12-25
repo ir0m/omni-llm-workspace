@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -23,7 +24,7 @@ from omniws.engine.graph import (
 )
 from omniws.engine.harness import RunBudget, VerifyContract, VerifyResult
 from omniws.engine.loop import TurnOutcome
-from omniws.engine.presets import PRESET_CATALOG, ModelTarget, build_preset_graph, parse_evaluator_verdict, verdict_text
+from omniws.engine.presets import CRITERIA, PRESET_CATALOG, ModelTarget, build_preset_graph, merge_reviews, parse_evaluator_verdict, verdict_text
 from omniws.main import create_app
 from omniws.models import WorkflowRun
 from omniws.workflows import AppWorkflowRuntime
@@ -123,6 +124,27 @@ def test_parse_evaluator_verdict_handles_json_and_fallback():
     assert verdict_text({"verdict": "pass"}) == "合格" and verdict_text(parsed) == "要修正"
 
 
+def _reply(**verdicts: str) -> str:
+    return json.dumps({"criteria": [{"id": key, "verdict": value, "evidence": f"{key}.py:1"} for key, value in verdicts.items()], "summary": "要約", "issues": []})
+
+
+def test_the_verdict_follows_from_the_criteria():
+    wanted = ("goal", "correct", "safe")
+    good = parse_evaluator_verdict(_reply(goal="pass", correct="pass", safe="pass"), wanted)
+    assert good["verdict"] == "pass" and "unclear" not in good
+    # One failure is enough, whatever the model says about the whole
+    bad = parse_evaluator_verdict(_reply(goal="pass", correct="pass", safe="revise").replace('"summary"', '"verdict": "pass", "summary"'), wanted)
+    assert bad["verdict"] == "revise" and bad["issues"] == ["safe.py:1"]
+    # A criterion that is left out or answered otherwise was not judged
+    for reply in (_reply(goal="pass", correct="pass"), _reply(goal="pass", correct="pass", safe="maybe")):
+        unsure = parse_evaluator_verdict(reply, wanted)
+        assert verdict_text(unsure) == "確認できない基準があります" and unsure["criteria"][2]["verdict"] == "unclear"
+    merged = merge_reviews([("正しさ", good), ("安全性", parse_evaluator_verdict("こんにちは", ("safe",)))])
+    assert merged["verdict"] == "pass" and merged["unclear"] and "正しさ: 要約" in merged["summary"]
+    merged = merge_reviews([("正しさ", good), ("安全性", bad), ("テスト", parse_evaluator_verdict("こんにちは"))])
+    assert merged["verdict"] == "revise" and merged["issues"] == ["安全性: safe.py:1"] and "unclear" not in merged
+
+
 # --- Preset graph tests with fake runtime ----------------------------------------------------------------
 
 
@@ -134,6 +156,10 @@ class _FakeRuntime:
         self.peak_parallel = 0
         self.eval_round = 0
         self.verify_attempt = 0
+        self.texts: dict[str, str] | None = None
+
+    async def read_text(self, project: str, path: str) -> str | None:
+        return f"{project}:{path}" if self.texts is None else self.texts.get(path)
 
     async def run_turn(
         self,
@@ -241,6 +267,44 @@ def test_plan_code_review_cross_model_revision_and_gates():
     s4 = asyncio.run(runner.run(spec, "wf-pcr", resume_input={"decision": "approve", "comment": ""}))
     assert s4.status == "complete"
     assert s4.usage["inputTokens"] > 0
+
+
+def _review_run(runtime, **config):
+    """A run whose plan is approved by itself, up to where it stops."""
+    store = MemoryCheckpointStore()
+    spec = build_preset_graph("plan-code-review", runtime, max_parallel_ceiling=2)
+    model = {"provider": "fake", "model": "m1"}
+    store.save(WorkflowSnapshot(id="wf", kind="plan-code-review", title="t", project="app", current_node=spec.entry, state={"project": "app"},
+                                config={"project": "app", "goal": "g", "coder": model, "auto_approve": ["plan_gate", "finish_gate"], "use_worktree": True, **config}))
+    return asyncio.run(StateGraphRunner(store).run(spec, "wf"))
+
+
+class _Reviewers(_FakeRuntime):
+    async def run_turn(self, **values) -> TurnOutcome:
+        if values["metadata"]["node_id"] != "evaluator":
+            return await super().run_turn(**values)
+        self.calls.append({"node": "evaluator", "prompt": values["prompt"], "part": values["metadata"]["part"]})
+        self.active_parallel += 1
+        self.peak_parallel = max(self.peak_parallel, self.active_parallel)
+        await asyncio.sleep(0.02)
+        self.active_parallel -= 1
+        wanted = [name for name in (*CRITERIA, "rubric") if f"\n- {name}: " in values["prompt"]]
+        return TurnOutcome(status="complete", text=_reply(**dict.fromkeys(wanted, "pass")), usage={"inputTokens": 5})
+
+
+def test_reviews_by_viewpoint_run_together_within_the_limit_and_use_the_project_rubric():
+    runtime = _Reviewers()
+    done = _review_run(runtime, review_parts=True, rubric_path="docs/REVIEW.md")
+    calls = [call for call in runtime.calls if call["node"] == "evaluator"]
+    assert done.status == "complete" and [call["part"] for call in calls] == ["正しさ", "安全性", "テスト"] and runtime.peak_parallel == 2
+    assert [item["id"] for item in done.state["evaluation"]["criteria"]] == ["goal", "correct", "rubric", "safe", "tests"]
+    assert "app:docs/REVIEW.md" in calls[0]["prompt"] and "app:docs/REVIEW.md" not in calls[1]["prompt"]  # the source, not the copy
+    assert done.steps[-2].usage["inputTokens"] == 15
+
+    runtime = _Reviewers()
+    runtime.texts = {}
+    stopped = _review_run(runtime, rubric_path="docs/gone.md")
+    assert stopped.pending_gate["node_id"] == "finish_gate" and stopped.state["evaluation"]["unclear"]
 
 
 def test_parallel_fanout_respects_concurrency_limit_and_detects_overlaps():

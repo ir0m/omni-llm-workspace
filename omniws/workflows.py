@@ -280,7 +280,7 @@ class AppWorkflowRuntime:
         workflow_id = str(metadata.get("workflow_id") or "")
         live = LiveTurn(
             {"step_seq": metadata.get("step_seq"), "node_id": metadata.get("node_id"), "attempt": metadata.get("attempt"),
-             "task": metadata.get("task"), "project": project, "provider": target.provider, "model": target.model},
+             "task": metadata.get("task"), "part": metadata.get("part"), "project": project, "provider": target.provider, "model": target.model},
             prompt,
         )
         content = live.blocks
@@ -484,6 +484,11 @@ class AppWorkflowRuntime:
             return {"status": status, "files": [path for path, _kind in changed] + new, "diff": diff}
 
         return await asyncio.to_thread(read_diff)
+
+    async def read_text(self, project: str, path: str) -> str | None:
+        settings = self.state.settings
+        cwd = project_path(settings.omni_projects_dir, project).resolve()
+        return await asyncio.to_thread(project_context.text, cwd, path, settings)
 
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]:
         from .api.worktrees import copy_notes

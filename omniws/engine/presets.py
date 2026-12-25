@@ -138,12 +138,16 @@ class WorkflowRuntime(Protocol):
 
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]: ...
 
+    async def read_text(self, project: str, path: str) -> str | None: ...
+
 
 EMPTY_PLAN = ("前回は返答の本文が空でした。ファイルを読めない場合も、分かる範囲の計画と、確認が必要な前提を、"
               "この返答の本文に Markdown で書いてください。")
 
 
 def verdict_text(evaluation: dict[str, Any]) -> str:
+    if evaluation.get("unclear") and evaluation.get("criteria"):
+        return "確認できない基準があります"
     if evaluation.get("unclear") or evaluation.get("verdict") not in ("pass", "revise"):
         return "合否を読み取れませんでした"
     return "合格" if evaluation["verdict"] == "pass" else "要修正"
@@ -152,38 +156,87 @@ def verdict_text(evaluation: dict[str, Any]) -> str:
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
 
-def parse_evaluator_verdict(text: str) -> dict[str, Any]:
-    """Parse structured verdict JSON from an evaluator model with safe fallback."""
+# What a review has to judge one by one; the verdict follows from these in code, not from the model's impression
+CRITERIA = {
+    "goal": "目標と計画を満たす（頼まれたことが抜けておらず、頼まれていない変更がない）",
+    "correct": "正しく動く（境界値・異常な入力・エラー処理・既存の動作を含む）",
+    "safe": "安全（秘密情報の露出、入力の検証漏れ、権限の緩み、データを失う操作がない）",
+    "tests": "テストがある（変えた動作を確かめるテストがあり、既存のテストを弱めていない。テストが不要な変更なら pass とし、理由を書く）",
+}
+RUBRIC = "rubric"
+# With "review_parts" each of these is reviewed on its own, at the same time
+REVIEW_PARTS = (("正しさ", ("goal", "correct")), ("安全性", ("safe",)), ("テスト", ("tests",)))
+
+
+def _json_objects(text: str) -> list[dict[str, Any]]:
+    """The JSON objects a reply may consist of or contain, the most likely one first."""
     candidates: list[str] = []
     match = _JSON_FENCE.search(text)
     if match:
         candidates.append(match.group(1))
     stripped = text.strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
-        candidates.append(stripped)
     brace_start = stripped.find("{")
     brace_end = stripped.rfind("}")
     if 0 <= brace_start < brace_end:
         candidates.append(stripped[brace_start : brace_end + 1])
-
+    found = []
     for raw in candidates:
         try:
             obj = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(obj, dict) and obj.get("verdict") in ("pass", "revise"):
-            issues = [str(item).strip() for item in (obj.get("issues") or []) if str(item).strip()]
-            return {
-                "verdict": obj["verdict"],
-                "summary": str(obj.get("summary") or "").strip(),
-                "issues": issues[:20],
-            }
+        if isinstance(obj, dict):
+            found.append(obj)
+    return found
+
+
+def _texts(value: Any, limit: int = 20) -> list[str]:
+    return [str(item).strip() for item in value if str(item).strip()][:limit] if isinstance(value, list) else []
+
+
+def parse_evaluator_verdict(text: str, wanted: tuple[str, ...] = ()) -> dict[str, Any]:
+    """The verdict of a review. With `wanted` criteria it fails when one of them does, and is unclear when one is missing."""
+    stripped = text.strip()
+    for obj in _json_objects(text):
+        issues = _texts(obj.get("issues"))
+        summary = str(obj.get("summary") or "").strip()
+        if wanted and isinstance(obj.get("criteria"), list):
+            given = {str(item.get("id")): item for item in obj["criteria"] if isinstance(item, dict)}
+            criteria = []
+            for name in wanted:
+                item = given.get(name) or {}
+                verdict = item.get("verdict") if item.get("verdict") in ("pass", "revise") else "unclear"
+                criteria.append({"id": name, "verdict": verdict, "evidence": str(item.get("evidence") or "").strip()[:2000]})
+            return _judged(criteria, summary, issues, refused=obj.get("verdict") == "revise")
+        if obj.get("verdict") in ("pass", "revise"):
+            return {"verdict": obj["verdict"], "summary": summary, "issues": issues}
 
     lowered = stripped.lower()
     if "revise" in lowered or "要修正" in stripped or "不合格" in stripped:
         return {"verdict": "revise", "summary": stripped[:600], "issues": [stripped[:600]], "unclear": True}
     # Good enough to show to a person, not to approve by itself
     return {"verdict": "pass", "summary": stripped[:600] or "問題なし", "issues": [], "unclear": True}
+
+
+def _judged(criteria: list[dict[str, Any]], summary: str, issues: list[str], *, refused: bool = False, unclear: bool = False) -> dict[str, Any]:
+    failed = [item for item in criteria if item["verdict"] == "revise"]
+    if not issues:
+        issues = [item["evidence"] for item in failed if item["evidence"]]
+    result = {"verdict": "revise" if failed or refused else "pass", "summary": summary, "issues": issues, "criteria": criteria}
+    if result["verdict"] == "pass" and (unclear or any(item["verdict"] == "unclear" for item in criteria)):
+        result["unclear"] = True
+    return result
+
+
+def merge_reviews(parts: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """One verdict of several reviews: it takes all of them to pass."""
+    return _judged(
+        [item for _name, part in parts for item in part.get("criteria") or []],
+        "\n".join(f"{name}: {part['summary'] or verdict_text(part)}" for name, part in parts),
+        [f"{name}: {issue}" for name, part in parts for issue in part["issues"]],
+        refused=any(part["verdict"] == "revise" for _name, part in parts),
+        unclear=any(part.get("unclear") for _name, part in parts),
+    )
 
 
 def _automatic(ctx: NodeContext) -> bool:
@@ -335,7 +388,12 @@ def build_verify_fix_graph(runtime: WorkflowRuntime, *, global_max_attempts: int
 # --- Preset 2: plan-code-review (Cross-model) ------------------------------------------------------------
 
 
-def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempts: int = 5) -> GraphSpec:
+def build_plan_code_review_graph(
+    runtime: WorkflowRuntime,
+    *,
+    global_max_attempts: int = 5,
+    max_parallel_ceiling: int = 3,
+) -> GraphSpec:
     async def planner(ctx: NodeContext) -> NodeResult:
         project = str(ctx.config["project"])
         target = _target_for(ctx.config, "planner", fallback="coder")
@@ -470,36 +528,71 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
         target = _target_for(ctx.config, "evaluator", fallback="coder")
         diff_info = await runtime.git_diff_summary(project, max_chars=24_000)
         review_round = int(ctx.state.get("review_round") or 0) + 1
-        prompt = "\n".join([
-            "あなたは独立したコードレビュー担当（Evaluator）です。ファイルは変更せず、以下の目標・計画・Git 差分を厳密に採点してください。",
-            "必ず次の JSON 形式だけを返してください:",
-            '```json\n{"verdict": "pass" | "revise", "summary": "要約", "issues": ["問題点1", ...]}\n```',
-            "",
-            f"# 目標\n{ctx.config.get('goal') or ''}",
-            "",
-            f"# 計画\n{ctx.state.get('plan') or ''}",
-            "",
-            f"# 変更ファイル一覧\n{diff_info.get('status') or '(変更なし)'}",
-            "",
-            f"# Git 差分抜粋\n```diff\n{diff_info.get('diff') or ''}\n```",
-        ])
-        turn = await runtime.run_turn(
-            project=project,
-            target=target,
-            prompt=prompt,
-            mode="chat",
-            fresh_session=True,
-            budget=RunBudget.from_dict(ctx.config.get("run_budget")),
-            metadata={"workflow_id": ctx.workflow_id, "node_id": "evaluator", "step_seq": ctx.step_seq, "review_round": review_round},
-        )
-        if turn.status != "complete":
+        rubric_path = str(ctx.config.get("rubric_path") or "").strip()
+        # From the source project: the copy's may have been changed by the work under review
+        rubric = await runtime.read_text(str(ctx.config["project"]), rubric_path) if rubric_path else None
+        parts = REVIEW_PARTS if ctx.config.get("review_parts") else (("", tuple(CRITERIA)),)
+        if rubric:
+            parts = ((parts[0][0], (*parts[0][1], RUBRIC)), *parts[1:])
+
+        def prompt_for(name: str, wanted: tuple[str, ...]) -> str:
+            shape = {"criteria": [{"id": item, "verdict": "pass または revise", "evidence": "根拠（ファイル:行）"} for item in wanted],
+                     "summary": "要約", "issues": ["直すべき点"]}
+            return "\n".join([
+                "あなたは独立したコードレビュー担当（Evaluator）です。ファイルは変更せず、以下の目標・計画・Git 差分を厳密に採点してください。",
+                *([f"今回の担当は「{name}」だけです。ほかの観点は別の担当が見ます。"] if name else []),
+                "",
+                "# 採点基準",
+                *(f"- {item}: {CRITERIA.get(item) or 'プロジェクトのレビュー基準を満たす（下に全文）'}" for item in wanted),
+                "",
+                "基準ごとに pass か revise を付け、根拠を書いてください。確かめられない基準を pass にしないでください。",
+                "必ず次の JSON 形式だけを返してください:",
+                f"```json\n{json.dumps(shape, ensure_ascii=False)}\n```",
+                "",
+                *([f"# プロジェクトのレビュー基準（{rubric_path}）\n{rubric}", ""] if RUBRIC in wanted else []),
+                f"# 目標\n{ctx.config.get('goal') or ''}",
+                "",
+                f"# 計画\n{ctx.state.get('plan') or ''}",
+                "",
+                f"# 変更ファイル一覧\n{diff_info.get('status') or '(変更なし)'}",
+                "",
+                f"# Git 差分抜粋\n```diff\n{diff_info.get('diff') or ''}\n```",
+            ])
+
+        together = asyncio.Semaphore(max(1, max_parallel_ceiling))
+
+        async def review(name: str, wanted: tuple[str, ...]) -> TurnOutcome:
+            async with together:
+                return await runtime.run_turn(
+                    project=project,
+                    target=target,
+                    prompt=prompt_for(name, wanted),
+                    mode="chat",
+                    fresh_session=True,
+                    budget=RunBudget.from_dict(ctx.config.get("run_budget")),
+                    metadata={"workflow_id": ctx.workflow_id, "node_id": "evaluator", "step_seq": ctx.step_seq,
+                              "review_round": review_round, "part": name or None},
+                )
+
+        reviews = await asyncio.gather(*(review(name, wanted) for name, wanted in parts))
+        usage: dict[str, Any] = {}
+        for turn in reviews:
+            for key, value in turn.usage.items():
+                if isinstance(value, (int, float)):
+                    usage[key] = usage.get(key, 0) + value
+        failed = next((turn for turn in reviews if turn.status != "complete"), None)
+        if failed is not None:
             return NodeResult(
                 status="fail",
                 summary="レビュー実行に失敗しました",
-                usage=turn.usage,
-                error=turn.error or {"code": "evaluator_failed", "message": "レビュー実行に失敗しました"},
+                usage=usage,
+                error=failed.error or {"code": "evaluator_failed", "message": "レビュー実行に失敗しました"},
             )
-        parsed = parse_evaluator_verdict(turn.text)
+        judged = [(name, parse_evaluator_verdict(turn.text, wanted)) for (name, wanted), turn in zip(parts, reviews, strict=True)]
+        parsed = merge_reviews(judged) if len(judged) > 1 else judged[0][1]
+        if rubric_path and not rubric:
+            missing = {"id": RUBRIC, "verdict": "unclear", "evidence": f"{rubric_path} を読めませんでした"}
+            parsed = _judged([*(parsed.get("criteria") or []), missing], parsed["summary"], parsed["issues"], refused=parsed["verdict"] == "revise")
         feedback = "\n".join(f"- {issue}" for issue in parsed["issues"]) if parsed["issues"] else parsed["summary"]
         return NodeResult(
             status="ok",
@@ -510,7 +603,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
                 "diff_summary": diff_info,
             },
             summary=f"評価（第{review_round}回）: {verdict_text(parsed)} · {parsed['summary'][:120]}",
-            usage=turn.usage,
+            usage=usage,
         )
 
     async def finish_gate(ctx: NodeContext) -> NodeResult:
@@ -518,6 +611,7 @@ def build_plan_code_review_graph(runtime: WorkflowRuntime, *, global_max_attempt
             evaluation = ctx.state.get("evaluation") or {}
             diff_info = ctx.state.get("diff_summary") or {}
             stopped = ("レビューが修正を求めています" if evaluation.get("verdict") != "pass"
+                       else "レビューで確認できない基準があります" if evaluation.get("unclear") and evaluation.get("criteria")
                        else "レビューの結果を読み取れませんでした" if evaluation.get("unclear")
                        else "変更されたファイルがありません" if not diff_info.get("files") else "")
             if _automatic(ctx) and not stopped:
@@ -739,7 +833,11 @@ def build_preset_graph(
     if kind == "verify-fix":
         return build_verify_fix_graph(runtime, global_max_attempts=global_max_attempts)
     if kind == "plan-code-review":
-        return build_plan_code_review_graph(runtime, global_max_attempts=global_max_attempts)
+        return build_plan_code_review_graph(
+            runtime,
+            global_max_attempts=global_max_attempts,
+            max_parallel_ceiling=max_parallel_ceiling,
+        )
     if kind == "parallel-fanout":
         return build_parallel_fanout_graph(
             runtime,

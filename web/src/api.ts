@@ -319,6 +319,8 @@ export type AllowRule = { kind: string; prefix?: string; outside?: boolean; tool
 export type WorkflowPermissions = { approval_mode: ApprovalMode; auto_approve: GateId[]; allow_rules: AllowRule[] }
 export type WorkflowTurn = {
   type: 'turn'; id: string; node_id: string; step_seq: number | null; attempt: number | null; task: number | null
+  /** The viewpoint, when several reviews work at the same time */
+  part?: string | null
   project: string; provider: string; model: string; status: 'running' | 'complete' | 'error' | 'cancelled'
   prompt: string; blocks: Block[]; usage: Usage | null; error: ErrorInfo | null
   decisions: { kind: string; title: string; outcome: 'allow' | 'allow_always' | 'deny'; automatic: boolean; reason: string | null }[]
@@ -339,6 +341,8 @@ export type WorkflowPreset = {
   /** An edge to an earlier node is a way back */
   graph: { nodes: GraphNode[]; edges: GraphEdge[] }
 }
+export type Verdict = 'pass' | 'revise' | 'unclear'
+export type Evaluation = { verdict?: Verdict; summary?: string; issues?: unknown[]; unclear?: boolean; criteria?: { id: string; verdict: Verdict; evidence: string }[] }
 export type WorkflowGate = {
   node_id: string; title: string; prompt: string; preview: string
   options: ('approve' | 'revise' | 'reject')[]
@@ -359,7 +363,7 @@ export type WorkflowCreateInput = {
   kind: WorkflowKind; project: string; title?: string; goal?: string; tasks?: string[]
   coder: Target; planner?: Target | null; evaluator?: Target | null
   verify_command?: string | null; verify_timeout?: number; max_attempts?: number
-  max_review_rounds?: number; max_parallel?: number; use_worktree?: boolean
+  max_review_rounds?: number; rubric_path?: string | null; review_parts?: boolean; max_parallel?: number; use_worktree?: boolean
   approval_mode?: ApprovalMode | null; auto_approve?: GateId[]; allow_rules?: AllowRule[]; conversation_id?: string | null
 }
 

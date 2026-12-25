@@ -44,7 +44,7 @@ export function Now({ entries, labelOf, tasks, asks, otherwise, shell }: {
   const turns = entries.filter((item): item is WorkflowTurn => item.type === 'turn' && item.status === 'running')
   return <section aria-label="いまの動き" className="mt-3 rounded-xl border border-accent/40 bg-accent/5 text-sm">
     <ul className="divide-y divide-border">{turns.map((turn) => <NowTurn key={turn.id} turn={turn} model={modelName(shell, turn.provider, turn.model)}
-      name={turn.task ? `${turn.task}. ${tasks[turn.task - 1]?.split('\n')[0] ?? ''}` : labelOf(turn.node_id ?? '')} asking={asks.some((item) => item.node_id === turn.node_id && (item.task ?? null) === (turn.task ?? null))} />)}
+      name={turn.task ? `${turn.task}. ${tasks[turn.task - 1]?.split('\n')[0] ?? ''}` : [labelOf(turn.node_id ?? ''), turn.part].filter(Boolean).join(' · ')} asking={asks.some((item) => item.node_id === turn.node_id && (item.task ?? null) === (turn.task ?? null))} />)}
       {!turns.length && <li className="flex items-center gap-2 px-3 py-2"><LoaderCircle className="size-4 shrink-0 animate-spin text-accent" aria-hidden /><span className="min-w-0">{otherwise.text}{otherwise.code && <code className="ml-1.5 break-all text-xs">{otherwise.code}</code>}</span></li>}</ul>
   </section>
 }
@@ -109,9 +109,9 @@ export function NodeOutput({ node, entries, tasks, shell, tabId }: { node: strin
   if (!turns.length) return null
   const last = turns.at(-1)!
   return <ol aria-label="作業の記録" className="mt-2 space-y-2">{turns.map((turn, index) => {
-    const same = turns.filter((item) => item.task === turn.task)
+    const same = turns.filter((item) => item.task === turn.task && item.part === turn.part)
     const count = same.length > 1 ? `${same.indexOf(turn) + 1}回目` : ''
-    const name = turn.task ? [`${turn.task}. ${tasks[turn.task - 1]?.split('\n')[0] ?? ''}`, count].filter(Boolean).join(' · ') : count || '作業'
+    const name = turn.task ? [`${turn.task}. ${tasks[turn.task - 1]?.split('\n')[0] ?? ''}`, count].filter(Boolean).join(' · ') : [turn.part, count].filter(Boolean).join(' · ') || '作業'
     const checks = entries.filter((item): item is WorkflowCheck => item.type === 'check' && item.step_seq === turn.step_seq && item.task === turn.task && item.attempt === turn.attempt)
     // The same step can run again after a restart: its check belongs to the last try
     const mine = same.some((item) => same.indexOf(item) > same.indexOf(turn) && item.step_seq === turn.step_seq && item.attempt === turn.attempt) ? [] : checks

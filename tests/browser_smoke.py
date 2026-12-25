@@ -22,6 +22,12 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_AGENT = ROOT / "tests" / "fake_acp_agent.py"
 
+REVIEW = """```json
+{"criteria": [{"id": "goal", "verdict": "pass", "evidence": "hello.txt:1 頼まれたファイルがある"}, {"id": "correct", "verdict": "pass", "evidence": "npm test が通る"},
+ {"id": "safe", "verdict": "pass", "evidence": "秘密情報を扱わない"}, {"id": "tests", "verdict": "unclear", "evidence": "テストの変更が見つからない"}],
+ "summary": "目標は満たしているが、テストを確認できない", "issues": []}
+```"""
+
 
 def serve(folder: Path, port: int, dist: Path) -> None:
     sys.path.insert(0, str(ROOT))
@@ -55,7 +61,7 @@ def serve(folder: Path, port: int, dist: Path) -> None:
     registry = Registry(settings, {"fake": FakeProvider(
         "fake",
         chunks=[f"こんにちは、世界\n\n確認: [main.py](file://{main_py_uri}#L2) / [README](app/README.md#L1)"],
-    )})
+    ), "reviewer": FakeProvider("reviewer", chunks=[REVIEW])})
     agents = {
         "opencode": OpenCodeAgent(settings, registry, executable=str(executable)),
         "agy": AgyAgent(settings, executable=agy_exec),
@@ -260,7 +266,9 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.get_by_role("radio", name="計画 → 実装 → レビュー", exact=False).click()
     shown(page, "頼むこと").fill("README を整理する")
     shown(page, "実装するモデル").select_option("opencode_free::opencode/alpha-free")
-    shown(page, "レビューするモデル").select_option("fake::m1")
+    shown(page, "レビューするモデル").select_option("reviewer::m1")
+    page.get_by_text("くわしい設定").filter(visible=True).click()
+    expect(shown(page, "レビュー基準のファイル")).to_be_visible()
     levels = page.get_by_role("radiogroup", name="エージェントの操作").filter(visible=True)
     expect(levels.get_by_role("radio", name="編集は自動")).to_be_checked()
     page.screenshot(path=str(artifacts / "graph-new.png"), full_page=True)
@@ -311,6 +319,12 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     record.get_by_role("button", name="npm test", exact=False).click()
     expect(record.get_by_text("PASS 3 tests")).to_be_visible()
     page.screenshot(path=str(artifacts / "graph-final.png"))
+    button(page, "レビュー: 完了").click()
+    criteria = page.get_by_role("list", name="基準ごとの結果").filter(visible=True)
+    expect(criteria.get_by_role("listitem")).to_have_count(4)
+    expect(criteria).to_contain_text("確認できず")
+    criteria.scroll_into_view_if_needed()
+    page.screenshot(path=str(artifacts / "graph-review.png"))
     page.set_viewport_size({"width": 390, "height": 844})
     page.wait_for_timeout(300)
     no_overflow(page)

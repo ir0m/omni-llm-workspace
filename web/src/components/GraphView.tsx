@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, ChevronDown, FolderGit2, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import {
-  api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type FileDiff, type GraphNode, type Mode, type Target, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
+  api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
   type WorkflowRun, type WorkflowStep, type Worktree, type WorktreeResult,
 } from '../api'
 import type { Shell } from '../shell'
@@ -167,6 +167,8 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const [command, setCommand] = useState('')
   const [contract, setContract] = useState<VerifyContractResponse | null>(null)
   const [attempts, setAttempts] = useState(3)
+  const [rubric, setRubric] = useState('')
+  const [parts, setParts] = useState(false)
   const [picked, setPicked] = useState<WorkflowPermissions | null>(null)
   const permissions = picked ?? startPermissions(shell.config)
   const [copy, setCopy] = useState<boolean | null>(null)
@@ -182,6 +184,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       if (!current) return
       setContract(data)
       setCommand((value) => value || data.contract?.command || data.suggested?.command || '')
+      setRubric((value) => value || data.contract?.rubric_path || '')
     }).catch((caught) => { if (current) setError(message(caught, '検証コマンドを読み込めませんでした')) })
     // A copy needs Git, a first commit and permission to make folders
     Promise.all([api.worktrees(project), api.branches(project)]).then(([copies, refs]) => { if (current) setCanCopy(copies.can_create && !!refs.head) })
@@ -211,11 +214,18 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     setError(null)
     try {
       const verify = contract?.enabled ? command.trim() : ''
-      if (verify && verify !== contract?.contract?.command) await api.saveVerifyContract(project, { command: verify })
+      const saved = contract?.contract
+      // Kept for the next time, together: saving one must not lose the other
+      const nextRubric = preset!.supports_evaluator ? rubric.trim() || null : saved?.rubric_path ?? null
+      if (verify && (verify !== saved?.command || nextRubric !== (saved.rubric_path ?? null))) {
+        const next = await api.saveVerifyContract(project, { command: verify, timeout: saved?.timeout, rubric_path: nextRubric })
+        setContract((value) => value && { ...value, contract: next.contract })
+      }
       onStarted(await api.createWorkflow({
         kind, project, goal: goal.trim(), tasks: parallel ? work : [], coder: coderChoice.target,
         planner: plannerChoice?.target ?? null,
         evaluator: preset!.supports_evaluator ? reviewerChoice!.target : null,
+        rubric_path: preset!.supports_evaluator ? rubric.trim() : null, review_parts: !!preset!.supports_evaluator && parts,
         verify_command: verify || null, max_attempts: attempts, use_worktree: useCopy,
         approval_mode: permissions.approval_mode, auto_approve: permissions.auto_approve.filter((id) => gates.some((gate) => gate.id === id)), allow_rules: permissions.allow_rules,
       }))
@@ -279,6 +289,12 @@ function NewRun({ project, presets, width, shell, onStarted }: {
           <span>作業コピーで進める<span className="block text-xs text-muted">{canCopy ? 'コミットしていない変更はコピーに入りません。' : 'Git の最初のコミットと、フォルダ作成の許可が必要です。元のフォルダで直接進めます。'}</span></span></label>
         <label className="flex items-center gap-2">やり直しの上限
           <input type="number" min={1} max={20} value={attempts} onChange={(event) => setAttempts(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} className="w-16 rounded-lg border border-border bg-bg px-2 py-1 text-center" />回</label>
+        {preset?.supports_evaluator && <>
+          <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={parts} onChange={(event) => setParts(event.target.checked)} />
+            <span>観点別に分けてレビュー<span className="block text-xs text-muted">正しさ・安全性・テストを別々に確認します。レビューの使用量は約3倍になります。</span></span></label>
+          <label className="block text-xs text-muted">レビュー基準のファイル
+            <input aria-label="レビュー基準のファイル" value={rubric} onChange={(event) => setRubric(event.target.value)} placeholder="docs/REVIEW.md" className={`${field} mt-1 max-w-sm font-mono text-[13px] text-fg`} /></label>
+        </>}
       </div>
     </details>
     {parallel && !useCopy && work.length > 1 && <p className="mt-2 text-xs text-warn">作業コピーを使わないと、同じフォルダを同時に変更します。</p>}
@@ -450,13 +466,16 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
 }
 
 type Attempt = { attempt: number; turn_status?: string; turn_error?: string | null; verify?: { ok: boolean; exit_code?: number; timed_out?: boolean; error_excerpt?: string } | null }
+const CRITERIA: Record<string, string> = { goal: '目標と計画を満たす', correct: '正しく動く', safe: '安全', tests: 'テストがある', rubric: 'プロジェクトの基準' }
+const VERDICT = { pass: { text: '合格', tone: 'text-ok' }, revise: { text: '要修正', tone: 'text-danger' }, unclear: { text: '確認できず', tone: 'text-warn' } }
+
 type LoopResult = { ok?: boolean; reason?: string; attempts?: Attempt[]; text?: string; error?: string | null }
 
 /** `recorded`: the turns are shown in full below, so only the outcome is left to say here */
 function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowStep; recorded: boolean; number: number | null; run: WorkflowRun; shell: Shell; tabId: string }) {
   const patch = (step.result?.state_patch ?? {}) as Record<string, unknown>
   const loop = recorded ? undefined : (patch.coder_result ?? patch.verify_loop) as LoopResult | undefined
-  const review = patch.evaluation as { summary?: string; issues?: unknown[] } | undefined
+  const review = patch.evaluation as Evaluation | undefined
   const parts = patch.fanout_results as { index: number; task: string; ok: boolean; summary?: string; changed_files?: string[] }[] | undefined
   if (recorded && patch.plan) return null
   const prose = [patch.plan, patch.aggregate_report, loop?.text].filter((text): text is string => typeof text === 'string' && !!text.trim())
@@ -470,7 +489,10 @@ function Step({ step, recorded, number, run, shell, tabId }: { step: WorkflowSte
       <details><summary className="cursor-pointer">{item.attempt}回目: <span className={item.verify?.ok ? 'text-ok' : 'text-danger'}>
         {item.verify ? item.verify.ok ? 'チェックに通りました' : item.verify.timed_out ? 'チェックが時間切れ' : `チェックに失敗（終了コード ${item.verify.exit_code}）` : item.turn_error ?? '実装が止まりました'}</span></summary>
         {item.verify?.error_excerpt && <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-2 font-mono text-xs">{item.verify.error_excerpt}</pre>}</details></li>)}</ol>}
-    {review && <>{review.summary && review.summary !== step.summary && <p className="mt-1 whitespace-pre-wrap">{review.summary}</p>}
+    {review && <>{review.summary && !step.summary.includes(review.summary) && <p className="mt-1 whitespace-pre-wrap">{review.summary}</p>}
+      {!!review.criteria?.length && <ul aria-label="基準ごとの結果" className="mt-2 divide-y divide-border rounded-lg border border-border">{review.criteria.map((item) => <li key={item.id} className="px-2.5 py-1.5">
+        <p className="flex gap-2"><span className="min-w-0 flex-1">{CRITERIA[item.id] ?? item.id}</span><span className={`shrink-0 ${VERDICT[item.verdict].tone}`}>{VERDICT[item.verdict].text}</span></p>
+        {item.evidence && <p className="whitespace-pre-wrap break-words text-xs text-muted">{item.evidence}</p>}</li>)}</ul>}
       {!!review.issues?.length && <ul className="mt-1 list-disc pl-5">{review.issues.map((issue, index) => <li key={index}>{typeof issue === 'string' ? issue : Object.values(issue as object).filter((value) => typeof value === 'string').join(' — ')}</li>)}</ul>}</>}
     {parts?.map((part) => <div key={part.index} className="mt-2 border-t border-border pt-2"><p><span className={part.ok ? 'text-ok' : 'text-danger'}>{part.ok ? '完了' : '失敗'}</span> {part.task}</p>
       {part.summary && <p className="whitespace-pre-wrap text-xs text-muted">{part.summary}</p>}

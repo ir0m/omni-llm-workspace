@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import app_settings, projects
+from .. import app_settings, project_context, projects
 from ..agents import policy
 from ..agents.base import Decision
 from ..engine.harness import VERIFY_CONTRACTS_KEY
@@ -73,6 +73,9 @@ class CreateWorkflowBody(BaseModel):
     verify_timeout: int = Field(default=60, ge=5, le=300)
     max_attempts: int = Field(default=3, ge=1, le=20)
     max_review_rounds: int = Field(default=2, ge=1, le=4)
+    # A file of the project a review also judges by; without one the project's saved one, "" for none
+    rubric_path: str | None = Field(default=None, max_length=400)
+    review_parts: bool = False  # correctness, safety and tests by a review each, at the same time
     max_parallel: int = Field(default=2, ge=1, le=10)
     use_worktree: bool = False
     approval_mode: Literal["ask", "auto_edit", "auto"] | None = None
@@ -122,19 +125,26 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
     elif not body.goal.strip():
         raise HTTPException(status_code=400, detail="目標・指示を入力してください")
 
-    # Fill verify_command from the project's saved VerifyContract when omitted.
+    # What the request leaves out comes from the project's saved VerifyContract.
+    def load_saved_contract():
+        with state.sessions() as session:
+            contracts = app_settings.read(session, VERIFY_CONTRACTS_KEY, {})
+            return contracts.get(body.project) if isinstance(contracts, dict) else None
+
+    saved = await run_in_threadpool(load_saved_contract)
+    saved = saved if isinstance(saved, dict) else {}
     verify_command = (body.verify_command or "").strip() or None
     verify_timeout = body.verify_timeout
-    if verify_command is None:
-        def load_saved_contract():
-            with state.sessions() as session:
-                contracts = app_settings.read(session, VERIFY_CONTRACTS_KEY, {})
-                return contracts.get(body.project) if isinstance(contracts, dict) else None
-
-        saved = await run_in_threadpool(load_saved_contract)
-        if isinstance(saved, dict) and saved.get("command"):
-            verify_command = str(saved["command"])
-            verify_timeout = int(saved.get("timeout") or verify_timeout)
+    if verify_command is None and saved.get("command"):
+        verify_command = str(saved["command"])
+        verify_timeout = int(saved.get("timeout") or verify_timeout)
+    rubric_path = (saved.get("rubric_path") if body.rubric_path is None else body.rubric_path.strip()) or None
+    if body.kind != "plan-code-review":
+        rubric_path = None
+    elif rubric_path and body.rubric_path is not None:
+        root = projects.project_path(state.settings.omni_projects_dir, body.project).resolve()
+        if not await run_in_threadpool(project_context.text, root, rubric_path, state.settings):
+            raise HTTPException(status_code=400, detail=f"レビュー基準のファイルを読めません: {rubric_path}")
 
     tasks = [task.strip() for task in body.tasks if task.strip()]
     asked = body.goal.strip() or (tasks[0] if tasks else body.kind)
@@ -150,6 +160,8 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         "verify_timeout": verify_timeout,
         "max_attempts": body.max_attempts,
         "max_review_rounds": body.max_review_rounds,
+        "rubric_path": rubric_path,
+        "review_parts": body.review_parts,
         "max_parallel": body.max_parallel,
         "use_worktree": body.use_worktree,
         "approval_mode": policy.clamp(body.approval_mode, state.settings),
