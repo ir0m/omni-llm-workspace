@@ -9,21 +9,23 @@ import subprocess
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import blocks, checkpoints, project_context, shared_log, workflow_output
+from . import blocks, checkpoints, project_context, routing, shared_log, workflow_output
 from .agents import policy
 from .agents.base import Decision, PermissionRequest, Turn
 from .agents.opencode import FREE, PROVIDER_IDS
 from .db import now_ms
 from .engine.graph import StateGraphRunner, StepRecord, WorkflowSnapshot
-from .engine.harness import BudgetExceededError, BudgetTracker, RunBudget, VerifyContract, VerifyResult, git_state_hash, run_verify
+from .engine.harness import BudgetExceededError, BudgetTracker, RunBudget, VerifyContract, VerifyResult, add_usage, git_state_hash, run_verify
 from .engine.loop import TurnOutcome
 from .engine.presets import ModelTarget, build_preset_graph
+from .engine.router import FALLBACK_CODES, MAX_FALLBACKS, same_model
+from .events import route_update
 from .files import FileError, ProjectFiles
 from .models import AppSetting, Conversation, WorkflowRun, WorkflowStep
 from .projects import check_name, project_path
@@ -68,7 +70,7 @@ class SqlCheckpointStore:
             state=copy.deepcopy(row.state or {}),
             config=copy.deepcopy(row.config or {}),
             pending_gate=copy.deepcopy(row.pending_gate),
-            usage={k: int(v) for k, v in (row.usage or {}).items() if isinstance(v, (int, float))},
+            usage=add_usage({}, row.usage),
             error=copy.deepcopy(row.error),
             created_at=row.created_at,
             updated_at=row.updated_at,
@@ -248,6 +250,14 @@ class AppWorkflowRuntime:
         self.state = app_state
         self.approval_mode = approval_mode
         self.manager = manager
+        self.spent: dict[str, float] | None = None  # dollars, by turn; "" is what the steps before had cost
+
+    def _spent(self, workflow_id: str) -> dict[str, float]:
+        """What the graph has cost so far, also by turns that run at the same time. One runtime serves one graph."""
+        if self.spent is None:
+            snap = SqlCheckpointStore(self.state.sessions).load(workflow_id) if workflow_id else None
+            self.spent = {"": float((snap.usage if snap else {}).get("costUsd") or 0.0)}
+        return self.spent
 
     async def run_turn(
         self,
@@ -260,11 +270,64 @@ class AppWorkflowRuntime:
         budget: RunBudget | None,
         metadata: dict[str, Any],
     ) -> TurnOutcome:
-        """`mode`: "chat" only reads, "code" works on the files, "verify" runs commands but edits nothing."""
+        """The turn on the target; with the automatic routing on the model that suits the step, or the next one
+        when that model's service does not answer."""
+        given = {"project": project, "prompt": prompt, "mode": mode, "fresh_session": fresh_session, "budget": budget, "metadata": metadata}
+        if target.provider != routing.ROUTER:
+            return await self._run_turn(target=target, **given)
+        node = str(metadata.get("node_id") or "")
+        need = routing.Need(
+            mode="code" if mode in ("code", "verify") else "chat", text=prompt, role=routing.ROLES.get(node, node),
+            # The verifier's "attempt" counts its rounds; only a try after a failed check calls for more
+            attempt=int(metadata.get("attempt") or 1), escalate=bool(metadata.get("escalate")),
+            exclude_models=tuple(metadata.get("exclude_models") or ()), checked=bool(metadata.get("checked")))
+        try:
+            route = await routing.choose(self.state, need, target.model)
+        except routing.NoRoute as exc:
+            return TurnOutcome(status="error", error={"code": "no_route", "message": exc.message})
+        reason, before = route.reason, {}
+        for number, chosen in enumerate([route.target, *route.fallbacks[:MAX_FALLBACKS]]):
+            if number:
+                reason = f"{route.reason} · {why}"
+            effort = target.effort if target.effort in chosen.efforts else None
+            outcome = await self._run_turn(target=ModelTarget(chosen.provider, chosen.model, effort), reason=reason, **given)
+            answered_by = str(outcome.usage.get("resolvedModel") or chosen.model)
+            if outcome.status == "error" and outcome.untouched and (outcome.error or {}).get("code") in FALLBACK_CODES:
+                why = "混雑・上限のため切り替え"
+            elif outcome.status == "complete" and need.exclude_models and same_model(answered_by, need.exclude_models[-1]["model"]):
+                # The service had another model answer than the one it was asked for: its own work is no check
+                why = "実装と同じモデルが答えたため切り替え"
+                outcome = TurnOutcome(status="error", usage=outcome.usage, error={
+                    "code": "same_model", "message": f"実装と同じモデル（{answered_by}）が答えたため、確認として使えません。別のモデルを担当に選んでください"})
+            else:
+                break
+            before = add_usage(before, outcome.usage)  # paid for all the same
+        else:
+            return replace(outcome, usage={**outcome.usage, **before})
+        return replace(outcome, usage={**outcome.usage, **add_usage(before, outcome.usage)})
+
+    async def _run_turn(
+        self,
+        *,
+        project: str,
+        target: ModelTarget,
+        prompt: str,
+        mode: str,
+        fresh_session: bool,
+        budget: RunBudget | None,
+        metadata: dict[str, Any],
+        reason: str = "",
+    ) -> TurnOutcome:
+        """`reason`: why the automatic routing took this target. `mode`: "chat" only reads, "code" works on the files, "verify" runs commands but edits nothing."""
         settings = self.state.settings
         works = mode in ("code", "verify")
-        effective = (budget or RunBudget()).effective(settings.omni_run_max_seconds, settings.omni_run_max_tokens)
+        effective = (budget or RunBudget()).effective(settings.omni_run_max_seconds, settings.omni_run_max_tokens, settings.omni_run_max_cost_usd)
         tracker = BudgetTracker(effective) if effective.active() else None
+        workflow_id = str(metadata.get("workflow_id") or "")
+        spent = self._spent(workflow_id) if effective.max_cost_usd else {}
+        # Time and tokens are limited by the turn, money for the graph as a whole
+        if tracker is not None and (used_up := tracker.check_cost(sum(spent.values()), starting=True)):
+            return TurnOutcome(status="error", error=used_up.to_error_dict())
         cwd = project_path(settings.omni_projects_dir, project).resolve()
 
         agent = self.state.agents.get(target.provider)
@@ -285,7 +348,6 @@ class AppWorkflowRuntime:
             shown = await asyncio.to_thread(project_context.describe, cwd, settings, prompt)
             prompt += f"\n\n{shown}" if shown else ""
 
-        workflow_id = str(metadata.get("workflow_id") or "")
         live = LiveTurn(
             {"step_seq": metadata.get("step_seq"), "node_id": metadata.get("node_id"), "attempt": metadata.get("attempt"),
              "task": metadata.get("task"), "part": metadata.get("part"), "project": project, "provider": target.provider, "model": target.model},
@@ -306,6 +368,7 @@ class AppWorkflowRuntime:
             nonlocal usage
             if update.get("sessionUpdate") == "usage_update":
                 usage = blocks.merge_usage(usage, update)
+                spent[live.id] = float(usage.get("costUsd") or 0.0)
             else:
                 blocks.apply(content, update)
             emit("turn_update", {"id": live.id, "update": update})
@@ -314,6 +377,9 @@ class AppWorkflowRuntime:
             if self.manager is not None:
                 self.manager.turns.setdefault(workflow_id, {})[live.id] = live
             emit("turn", copy.deepcopy(live.to_dict()))
+            if reason:
+                take(route_update(target.provider, target.model, reason))
+                live.usage = usage  # for a screen that opens meanwhile
             try:
                 outcome = await consume(iterator)
                 live.status, live.error, live.usage = outcome.status, outcome.error, outcome.usage
@@ -352,7 +418,7 @@ class AppWorkflowRuntime:
                     take(update)
 
                     if tracker is not None:
-                        violation = tracker.observe_update(update, usage)
+                        violation = tracker.observe_update(update, {**usage, "costUsd": sum(spent.values())})
                         if violation is not None:
                             raise BudgetExceededError(violation)
             except StopAsyncIteration:
@@ -362,7 +428,7 @@ class AppWorkflowRuntime:
                 text = "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
                 return TurnOutcome(status="error", text=text, usage=usage, error=exc.violation.to_error_dict())
             except ProviderError as exc:
-                return TurnOutcome(status="error", usage=usage, error=exc.to_dict())
+                return TurnOutcome(status="error", usage=usage, error=exc.to_dict(), untouched=not content)
             except Exception as exc:
                 log.exception("workflow turn failed")
                 return TurnOutcome(status="error", usage=usage, error={"code": "internal", "message": str(exc)})

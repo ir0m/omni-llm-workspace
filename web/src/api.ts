@@ -34,6 +34,12 @@ export type Usage = {
   cacheWriteTokens?: number
   reasoningTokens?: number
   costUsd?: number
+  /** The cost is by the price list, not from the service */
+  costEstimated?: boolean
+  /** What the automatic routing chose and why. The service may name the model more precisely in the end. */
+  resolvedProvider?: string
+  resolvedModel?: string
+  routeReason?: string
   contextWindow?: number
   contextUsed?: number
   contextBreakdown?: { name: string; tokens: number }[]
@@ -118,7 +124,7 @@ export type Conversation = {
 }
 
 export type PendingInput = { id: string; run_id: string; text: string; status: 'queued' | 'returned' }
-export type ContextSummary = { text: string; through_seq: number; source_chars: number; usage: { inputTokens: number; outputTokens: number } }
+export type ContextSummary = { text: string; through_seq: number; source_chars: number; provider?: string; model?: string; usage: { inputTokens: number; outputTokens: number; costUsd?: number; costEstimated?: boolean } }
 export type ConversationDetail = Conversation & { context?: ContextSummary | null; messages: Message[]; sync_error?: string | null; pending_inputs?: PendingInput[] }
 
 export type ModelInfo = {
@@ -129,13 +135,16 @@ export type ModelInfo = {
   vision: boolean | null
   reasoning: boolean | null
   efforts: string[]
+  /** US dollars per one million tokens */
+  price?: { input: number; output: number }
 }
 
 /** Something that can take a turn: a provider (API, local) or an agent (subscription CLIs, OpenCode). */
 export type Executor = {
   id: string
   label: string
-  kind: 'api' | 'local' | 'subscription'
+  /** router: the automatic routing, whose "models" are its profiles */
+  kind: 'api' | 'local' | 'subscription' | 'router'
   configured: boolean
   setting: string | null
   error: ErrorInfo | null
@@ -221,6 +230,20 @@ export type PermissionValues = {
   omni_allow_mcp: boolean
   omni_allow_mcp_stdio: boolean
 }
+export type RoutingTier = 'light' | 'standard' | 'heavy'
+export type MaxPrice = { prompt: number; completion: number }
+export type RoutingSettings = {
+  values: {
+    profile: string; prefer_subscription: boolean; prefer_local: boolean
+    tiers: Record<RoutingTier, { provider: string; model: string } | null>
+    openrouter_sort: '' | 'price' | 'throughput' | 'latency'; openrouter_max_price: MaxPrice | null
+    /** 0: no limit */
+    max_cost_usd: number
+  }
+  limits: { openrouter_max_price: MaxPrice | null; max_cost_usd: number }
+  profiles: { id: string; name: string; description: string }[]
+}
+
 export type Permissions = {
   values: PermissionValues
   limits: PermissionValues
@@ -521,6 +544,8 @@ export const api = {
     request<Conversation[]>('GET', `/api/conversations?include_hidden=${includeHidden}`),
   permissions: () => request<Permissions>('GET', '/api/settings/permissions'),
   setPermissions: (changes: Record<string, unknown>) => request<Permissions>('PUT', '/api/settings/permissions', changes),
+  routing: () => request<RoutingSettings>('GET', '/api/settings/routing'),
+  setRouting: (changes: { [Key in keyof RoutingSettings['values']]?: RoutingSettings['values'][Key] | null }) => request<RoutingSettings>('PUT', '/api/settings/routing', changes),
   accounts: (refresh = false) => request<Accounts>('GET', `/api/settings/accounts?refresh=${refresh}`),
   codexLogin: () => request<CodexLogin>('POST', '/api/settings/accounts/codex/login'),
   codexCancelLogin: () => request<{ ok: boolean }>('DELETE', '/api/settings/accounts/codex/login'),

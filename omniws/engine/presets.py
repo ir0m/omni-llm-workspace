@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .graph import END, GateSpec, GraphSpec, NodeContext, NodeResult, NodeSpec
-from .harness import RunBudget, VerifyContract, VerifyResult
+from .harness import RunBudget, VerifyContract, VerifyResult, add_usage
 from .loop import LoopBudget, LoopEvent, TurnOutcome, run_verify_fix_loop
+from .router import ROUTER
 
 def _node(node_id: str, label: str, role: str, description: str, *, loop: bool = False) -> dict[str, Any]:
     return {"id": node_id, "label": label, "role": role, "description": description, "loop": loop}
@@ -301,12 +302,6 @@ def _turned_back(ctx: NodeContext) -> str:
     return "作業コピーを前の状態に戻したため、これまでの確認結果は今の内容と合いません" if any(item.get("stale") for item in copies) else ""
 
 
-def _add_usage(total: dict[str, Any], usage: dict[str, Any]) -> None:
-    for key, value in usage.items():
-        if isinstance(value, (int, float)):
-            total[key] = total.get(key, 0) + value
-
-
 def _automatic(ctx: NodeContext) -> bool:
     """The user let this gate pass by itself (each gate still has its own conditions)."""
     return ctx.node_id in (ctx.config.get("auto_approve") or [])
@@ -340,6 +335,15 @@ def _target_for(config: dict[str, Any], key: str, fallback: str = "coder") -> Mo
     return target
 
 
+def _note_model(models: list[dict[str, str]], target: ModelTarget, turn: TurnOutcome) -> None:
+    """Remembers the model that really worked, the latest one last (the target may have left the choice open)."""
+    used = {"provider": str(turn.usage.get("resolvedProvider") or target.provider),
+            "model": str(turn.usage.get("resolvedModel") or target.model)}
+    if used in models:
+        models.remove(used)
+    models.append(used)
+
+
 async def _run_coder_with_optional_verify(
     runtime: WorkflowRuntime,
     ctx: NodeContext,
@@ -354,7 +358,12 @@ async def _run_coder_with_optional_verify(
     """Run coder turn directly, or wrapped in Verify-Fix loop when a verify contract is configured."""
     contract = _contract_from_config(ctx.config)
     loop_budget = _loop_budget_from_config(ctx.config)
-    about = {"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, "step_seq": ctx.step_seq, "task": task}
+    about = {"workflow_id": ctx.workflow_id, "node_id": ctx.node_id, "step_seq": ctx.step_seq, "task": task,
+             # Work that a check sent back is harder than it looked: the routing takes a stronger model
+             "escalate": bool(ctx.state.get("review_feedback")),
+             # The routing has to find another model to check it, so it has to be known which one did it
+             "checked": ctx.node_id == "coder" and any((ctx.config.get(key) or {}).get("provider") == ROUTER for key in ("verifier", "evaluator" if ctx.config.get("evaluator") else "coder"))}
+    authors: list[dict[str, str]] = []
 
     if contract is None:
         turn = await runtime.run_turn(
@@ -366,12 +375,13 @@ async def _run_coder_with_optional_verify(
             budget=loop_budget.run_budget,
             metadata={**about, "attempt": 1},
         )
+        _note_model(authors, target, turn)
         ok = turn.status == "complete"
         summary = (turn.text.strip().splitlines()[0] if turn.text.strip() else turn.status)[:200]
-        return ok, summary, dict(turn.usage), {"turn_status": turn.status, "text": turn.text, "error": turn.error}
+        return ok, summary, dict(turn.usage), {"turn_status": turn.status, "text": turn.text, "error": turn.error, "models": authors}
 
     async def run_turn(turn_prompt: str, fresh: bool, meta: dict[str, Any]) -> TurnOutcome:
-        return await runtime.run_turn(
+        turn = await runtime.run_turn(
             project=project,
             target=target,
             prompt=turn_prompt,
@@ -380,6 +390,8 @@ async def _run_coder_with_optional_verify(
             budget=loop_budget.run_budget,
             metadata={**about, **meta},
         )
+        _note_model(authors, target, turn)
+        return turn
 
     async def verify_fn(cached_hash: str | None) -> VerifyResult:
         return await runtime.verify(project=project, contract=contract, cached_ok_hash=cached_hash)
@@ -398,7 +410,7 @@ async def _run_coder_with_optional_verify(
         fresh_first_turn=fresh_first_turn,
         on_event=on_loop_event,
     )
-    return loop_res.ok, loop_res.reason, dict(loop_res.total_usage), loop_res.to_dict()
+    return loop_res.ok, loop_res.reason, dict(loop_res.total_usage), {**loop_res.to_dict(), "models": authors}
 
 
 # --- Preset 1: verify-fix --------------------------------------------------------------------------------
@@ -490,9 +502,7 @@ def build_plan_code_review_graph(
                 budget=RunBudget.from_dict(ctx.config.get("run_budget")),
                 metadata={"workflow_id": ctx.workflow_id, "node_id": "planner", "step_seq": ctx.step_seq, "attempt": attempt},
             )
-            for key, value in turn.usage.items():
-                if isinstance(value, (int, float)):
-                    usage[key] = usage.get(key, 0) + value
+            add_usage(usage, turn.usage)
             plan_text = turn.text.strip() or turn.proposal.strip()
             if turn.status != "complete" or plan_text:
                 break
@@ -582,15 +592,18 @@ def build_plan_code_review_graph(
             global_max_attempts=global_max_attempts,
             fresh_first_turn=bool(review_feedback),
         )
+        # Checked by other models than these, when the routing chooses
+        written_by = list(ctx.state.get("coder_models") or [])
+        written_by = [item for item in written_by if item not in detail["models"]] + detail["models"]
         if not ok:
             return NodeResult(
                 status="fail",
-                state_patch={"coder_result": detail},
+                state_patch={"coder_result": detail, "coder_models": written_by},
                 summary=summary,
                 usage=usage,
                 error={"code": "coder_failed", "message": summary},
             )
-        return NodeResult(status="ok", state_patch={"coder_result": detail, "review_feedback": "", "restored": {}}, summary=summary, usage=usage)
+        return NodeResult(status="ok", state_patch={"coder_result": detail, "coder_models": written_by, "review_feedback": "", "restored": {}}, summary=summary, usage=usage)
 
     async def verifier(ctx: NodeContext) -> NodeResult:
         target = ModelTarget.from_dict(ctx.config.get("verifier"))
@@ -629,7 +642,8 @@ def build_plan_code_review_graph(
             mode="verify",
             fresh_session=True,
             budget=RunBudget.from_dict(ctx.config.get("run_budget")),
-            metadata={"workflow_id": ctx.workflow_id, "node_id": "verifier", "step_seq": ctx.step_seq, "attempt": trial_round},
+            metadata={"workflow_id": ctx.workflow_id, "node_id": "verifier", "step_seq": ctx.step_seq, "attempt": trial_round,
+                      "exclude_models": list(ctx.state.get("coder_models") or [])},
         )
         changed = ""
         if await asyncio.to_thread(runtime.state_hash, project) != before:
@@ -702,15 +716,14 @@ def build_plan_code_review_graph(
                     fresh_session=True,
                     budget=RunBudget.from_dict(ctx.config.get("run_budget")),
                     metadata={"workflow_id": ctx.workflow_id, "node_id": "evaluator", "step_seq": ctx.step_seq,
-                              "review_round": review_round, "part": name or None},
+                              "review_round": review_round, "part": name or None,
+                              "exclude_models": list(ctx.state.get("coder_models") or [])},
                 )
 
         reviews = await asyncio.gather(*(review(name, wanted) for name, wanted in parts))
         usage: dict[str, Any] = {}
         for turn in reviews:
-            for key, value in turn.usage.items():
-                if isinstance(value, (int, float)):
-                    usage[key] = usage.get(key, 0) + value
+            add_usage(usage, turn.usage)
         failed = next((turn for turn in reviews if turn.status != "complete"), None)
         if failed is not None:
             return NodeResult(
@@ -891,11 +904,9 @@ def build_parallel_fanout_graph(
                 }
 
         results = await asyncio.gather(*(run_one(i, t) for i, t in enumerate(raw_tasks)))
-        total_usage: dict[str, int] = {}
+        total_usage: dict[str, Any] = {}
         for item in results:
-            for key, val in (item.get("usage") or {}).items():
-                if isinstance(val, (int, float)) and val > 0:
-                    total_usage[key] = total_usage.get(key, 0) + int(val)
+            add_usage(total_usage, item.get("usage"))
         succeeded = sum(1 for item in results if item["ok"])
         return NodeResult(
             status="ok",
@@ -1014,7 +1025,7 @@ def build_research_graph(runtime: WorkflowRuntime, *, max_parallel_ceiling: int 
         usage: dict[str, Any] = {}
         for attempt in (1, 2):
             turn = await ask(ctx, _target_for(ctx.config, "planner"), prompt, attempt=attempt)
-            _add_usage(usage, turn.usage)
+            add_usage(usage, turn.usage)
             if turn.status != "complete":
                 return NodeResult(status="fail", summary="分担を決められませんでした", usage=usage,
                                   error=turn.error or {"code": "split_failed", "message": "分担を決められませんでした"})
@@ -1046,7 +1057,7 @@ def build_research_graph(runtime: WorkflowRuntime, *, max_parallel_ceiling: int 
         usage: dict[str, Any] = {}
         findings = []
         for angle, turn in zip(angles, turns, strict=True):
-            _add_usage(usage, turn.usage)
+            add_usage(usage, turn.usage)
             ok = turn.status == "complete" and bool(turn.text.strip())
             why = str((turn.error or {}).get("message") or "返答が空でした")
             findings.append({"title": angle["title"], "ok": ok, "text": turn.text.strip()[:8000] if ok else "", "error": "" if ok else why})

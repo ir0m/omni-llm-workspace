@@ -22,7 +22,7 @@
 
 | | |
 |---|---|
-| **どの AI でも** | API・サブスクリプションの CLI・ローカル LLM を、同じ画面で切り替え |
+| **どの AI でも** | API・サブスクリプションの CLI・ローカル LLM を、同じ画面で切り替え。内容と費用から自動で選ぶこともできる |
 | **並べて使う** | スペースとタブ、最大 4 分割、全画面。閉じたタブも、分割も、元に戻せる |
 | **任せて、要所で決める** | 計画 → 実装 → 自動チェック → レビューを図で追い、承認の所だけ判断 |
 | **文書まで一か所で** | Markdown・Typst・LaTeX・PDF・手書き・スライド |
@@ -184,6 +184,8 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 - `OMNI_ALLOW_COMPILE`: Typst・LaTeX コンパイルの許可（既定 `true`）
 - `OMNI_ALLOW_NATIVE_SESSION_CHANGES`: Codex / Claude Code のセッション改名・分岐・削除・圧縮の許可（既定 `true`）
 - `OMNI_RUN_MAX_SECONDS` / `OMNI_RUN_MAX_TOKENS`: 1回の返答（Run）の最大実行秒数・最大トークン数上限（既定 `0`＝無制限）
+- `OMNI_RUN_MAX_COST_USD`: 1回の返答・コンテキストの要約、またはグラフ全体で使う API の費用の上限（ドル、既定 `0`＝無制限）
+- `OMNI_OPENROUTER_MAX_PRICE`: OpenRouter に払う単価の上限（`入力,出力`、100 万トークンあたりのドル）。提供元を選ぶ順番は `OMNI_OPENROUTER_SORT`（`price` / `throughput` / `latency`）
 - `OMNI_LOOP_MAX_ATTEMPTS` / `OMNI_WORKFLOW_MAX_PARALLEL`: Verify-Fix ループの最大試行回数上限（既定 `5`）と並列ワークフローの同時 Worktree 上限（既定 `3`）
 
 ※ `.env` などの秘密情報・鍵ファイル・`.git` 内・アプリデータは `auto` 以外では常に確認され、Docs からは閲覧・編集・検索・削除できません。
@@ -217,6 +219,27 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
   - Code のエージェント: すべての形式
 - **引き継ぎ要約とコンテキスト圧縮**: 入力欄上の「コンテキスト」から、実行元をまたいで使える**共通要約**の作成・更新（直近 3 往復は原文保持）や、各実行元固有の圧縮を実行できます。
 - **MCP ツール**: `OMNI_ALLOW_MCP=true`（ローカル stdio はさらに `OMNI_ALLOW_MCP_STDIO=true`）で設定画面から追加できます。環境変数・ヘッダーは暗号化保存され、ツール実行ごとに承認を確認します。
+
+</details>
+
+<details>
+<summary><b>自動ルーティングと費用</b></summary>
+
+実行元で「自動ルーティング」を選ぶと、使えるモデルの中から内容に合うものを選びます。選ぶのはこのサーバーの中のルールで、選ぶために内容を外部へ送ることはありません。選んだモデルと理由は、返答の上に表示します。
+
+- **方針**: 実行元の横で選びます。既定は設定の「ルーティング・費用」で変えられます。
+  - **バランス**: 内容の難しさ（軽量・標準・高性能）に合わせます。
+  - **コスト最小**: 1 段軽いモデルとローカル LLM を優先します。
+  - **品質優先**: 1 段強いモデルを選びます。
+  - **サブスク優先**: 残量のあるサブスクから使い、少なくなったら（使用率 85% 以上）API に切り替えます。
+- **モデルの指定**: 難しさごとに使うモデルを決められます。単価の分からない API のモデル・無料モデル・`openrouter/auto` は、ここか実行元で指定したときだけ使います。
+- **会話の途中**: 同じ会話では、なるべく同じモデルを続けます（履歴の読み直しで費用が増えるため）。明らかに難しくなったときだけ強いモデルに替え、Code では残量があるかぎり替えません。
+- **使えないとき**: 混雑や利用上限で応答せず、返答がまだ始まっていなければ、次の候補で続けます（Chat・Code・コンテキストの要約・グラフ）。サブスクの CLI が上限に達したときは、API に切り替わって費用がかかることがあります。CLI から取り込んだセッションの続きは切り替えません。もう一度送ると、混雑・上限・認証などで失敗したモデルを避けて選び直します。
+- **MCP ツール**: 会話で MCP を使うときは、ツールに対応したモデルだけから選びます。1つもなければ送信せずに知らせます。
+- **グラフ**: 段階ごとに選びます（調査は軽いモデル、計画とまとめは強いモデル）。実装は標準までのモデルで始め、チェックに失敗したら強いモデルに上げます。実地確認とレビューには、実装とは別のモデルを使います（ほかに使えるモデルがなければ始められません）。どのモデルが答えるか決まっていない `openrouter/auto` などは、実装にも確認にも使いません。
+- **費用の表示**: サービスが返した額、または公開されている単価からの概算（「約」と表示）です。サブスク・ローカル LLM・単価の分からないモデルは含みません。単価の表は [omniws/pricing.py](omniws/pricing.py) にあり、自動では更新しません。
+- **費用の上限**: 1 回の返答、コンテキストの要約、またはグラフ全体の費用が上限を超えると止めます。費用は応答の区切りで分かるため、上限を少し超えることがあります。
+- **OpenRouter**: 別のモデルが答えたときは、そのモデルを記録し、続きも同じモデルに送ります。提供元の順番と単価の上限を指定できます。Chat とグラフの読み取りの段階に効き、OpenCode を通す Code には効きません。
 
 </details>
 
@@ -361,10 +384,11 @@ scripts/check --ui   # 上記に加えて Playwright による PC/スマホ E2E�
 設計の全体像・レイヤー境界・不変条件は [ARCHITECTURE.md](ARCHITECTURE.md) を参照してください。
 
 - `omniws/api/`: HTTP / SSE / WebSocket API（`conversations.py`, `executors.py`, `projects.py`, `scripts.py`, `shared_log.py`, `terminals.py`, `workflows.py`, `spaces.py`, `settings.py` 等）
-- `omniws/engine/`: 外部フレームワーク非依存のオーケストレーション基盤（`harness.py`: 検証契約・状態ハッシュ・予算、`loop.py`: Verify-Fix / チェックリストループ、`graph.py` / `presets.py`: 永続チェックポイント付き StateGraph と 3 種のプリセット）
+- `omniws/engine/`: 外部フレームワーク非依存のオーケストレーション基盤（`harness.py`: 検証契約・状態ハッシュ・予算、`loop.py`: Verify-Fix / チェックリストループ、`graph.py` / `presets.py`: 永続チェックポイント付き StateGraph とプリセット、`router.py`: 自動ルーティングの規則）
 - `omniws/workflows.py`: SQLite チェックポイントストア・実行ランタイム・SSE 管理
 - `omniws/agents/`: CLI エージェント連携（`agy.py`, `claude.py`, `codex.py`, `opencode.py`, `policy.py`）
 - `omniws/providers/`: API・ローカル LLM 連携
+- `omniws/routing.py` / `omniws/pricing.py`: 自動ルーティングの候補集め（使えるモデル・残量・設定）と、API の単価の表
 - `omniws/files.py` / `omniws/scripts_runner.py` / `omniws/shared_log.py`: ファイル/Git 操作・0トークン実行・サーバー共有ログ
 - `web/src/spaces.ts`: スペース・タブ・分割配置のデータと操作（画面に依存しない関数）、`web/src/useSpaces.ts`: その保存と端末間の同期（`/api/spaces`）
 - `web/src/components/`: 画面コンポーネント（`Workspace.tsx`: 全体とタブ操作、`Sidebar.tsx`, `Pane.tsx`, `Finder.tsx`: 検索とプロジェクト、`ChatView.tsx`, `GraphView.tsx`, `DocsView.tsx`, `GitPanel.tsx`, `ScriptsPanel.tsx`, `TerminalPanel.tsx` 等）

@@ -7,11 +7,25 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+
+
+def parse_max_price(value: str) -> dict[str, float] | None:
+    """"1,5" or "5" (input and output alike): dollars per one million tokens."""
+    parts = [part.strip() for part in value.split(",")] if value.strip() else []
+    if not parts:
+        return None
+    try:
+        numbers = [float(part) for part in parts]
+    except ValueError:
+        numbers = []
+    if len(numbers) not in (1, 2) or not all(0 < number < 1_000_000 for number in numbers):
+        raise ValueError("OMNI_OPENROUTER_MAX_PRICE は「入力,出力」（100万トークンあたりのドル）で指定してください（例: 1,5）")
+    return {"prompt": numbers[0], "completion": numbers[-1]}
 
 
 class Settings(BaseSettings):
@@ -98,13 +112,37 @@ class Settings(BaseSettings):
     # Orchestration safety ceilings (0 = unlimited for per-run bounds).
     omni_run_max_seconds: int = 0
     omni_run_max_tokens: int = 0
+    # US dollars for one reply, or for a whole graph (0 = unlimited). Subscriptions and local models cost nothing here.
+    omni_run_max_cost_usd: float = Field(default=0.0, ge=0)
     omni_loop_max_attempts: int = 5
     omni_workflow_max_parallel: int = 3
+
+    # OpenRouter: how it picks the host of a model, and the most it may cost ("input,output" in dollars per 1M tokens)
+    omni_openrouter_sort: Literal["", "price", "throughput", "latency"] = ""
+    omni_openrouter_max_price: str = ""
 
     @field_validator("omni_data_dir", "omni_projects_dir", mode="before")
     @classmethod
     def expand_home(cls, value: object) -> object:
         return Path(value).expanduser() if isinstance(value, (str, Path)) else value
+
+    @field_validator("omni_openrouter_max_price")
+    @classmethod
+    def check_max_price(cls, value: str) -> str:
+        parse_max_price(value)
+        return value
+
+    def openrouter_max_price(self) -> dict[str, float] | None:
+        return parse_max_price(self.omni_openrouter_max_price)
+
+    def openrouter_preferences(self) -> dict[str, object]:
+        """The `provider` object of a request to OpenRouter; nothing leaves its own choice alone."""
+        result: dict[str, object] = {}
+        if self.omni_openrouter_sort:
+            result["sort"] = self.omni_openrouter_sort
+        if limit := self.openrouter_max_price():
+            result["max_price"] = limit
+        return result
 
     def public_origins(self) -> list[str]:
         origins = []

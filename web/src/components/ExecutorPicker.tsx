@@ -2,8 +2,8 @@ import { RefreshCw } from 'lucide-react'
 import type { Executor, Mode, Target } from '../api'
 import { usageLabel } from './UsageMeter'
 
-const KIND_ORDER = ['subscription', 'api', 'local'] as const
-const KIND_LABEL: Record<string, string> = { subscription: 'サブスク', api: 'API', local: 'ローカル' }
+const KIND_ORDER = ['subscription', 'api', 'local', 'router'] as const
+const KIND_LABEL: Record<string, string> = { subscription: 'サブスク', api: 'API', local: 'ローカル', router: '自動' }
 const EFFORT_LABEL: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大' }
 
 export function findModel(executors: Executor[], target: Target | null) {
@@ -57,13 +57,13 @@ export default function ExecutorPicker({ executors, mode, target, onChange, onRe
           return (
             <optgroup key={kind} label={KIND_LABEL[kind]}>
               {items.map((item) => {
-                const reason = !item.configured ? `未設定: ${item.setting}`
+                const reason = !item.configured ? (item.kind === 'router' ? '使えるモデルなし' : `未設定: ${item.setting}`)
                   : item.models.length === 0 ? (item.error ? '取得できません' : 'モデルなし')
                   : !item.modes.includes(mode) ? (mode === 'code' && item.code_via ? 'Codeは次の段階で対応' : `${mode === 'code' ? 'Code' : 'Chat'}非対応`)
                   : null
                 return (
                   <option key={item.id} value={item.id} disabled={reason !== null}>
-                    {item.label}{reason ? `（${reason}）` : ''}{item.note ? ` ${item.note}` : ''}{reason ? '' : usageLabel(item)}
+                    {item.label}{reason ? `（${reason}）` : ''}{item.note && item.kind !== 'router' ? ` ${item.note}` : ''}{reason ? '' : usageLabel(item)}
                   </option>
                 )
               })}
@@ -76,7 +76,7 @@ export default function ExecutorPicker({ executors, mode, target, onChange, onRe
           value={target?.model ?? ''}
           onChange={(event) => target && onChange({ ...target, model: event.target.value, effort: null })}
           className={`${select} max-w-48 sm:max-w-64`}
-          aria-label="モデル"
+          aria-label={executor.kind === 'router' ? 'ルーティングの方針' : 'モデル'}
         >
           {!model && target?.model && <option value={target.model}>{target.model}</option>}
           {executor.models.map((item) => (

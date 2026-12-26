@@ -13,11 +13,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .. import app_settings, checkpoints, project_context, projects
+from .. import app_settings, checkpoints, project_context, projects, routing
 from ..agents import policy
 from ..agents.base import Decision
 from ..engine.harness import VERIFY_CONTRACTS_KEY
 from ..engine.presets import PRESET_CATALOG
+from ..engine.router import can_check
 from . import worktrees
 
 HEARTBEAT_SECONDS = 15
@@ -133,6 +134,18 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
             raise HTTPException(status_code=400, detail="並列実行するタスクを1件以上入力してください")
     elif not body.goal.strip():
         raise HTTPException(status_code=400, detail="目標・指示を入力してください")
+
+    if body.kind == "plan-code-review":
+        # Better told now than after the work is done: the routing never lets a model check its own work
+        modes = {mode for mode, target in (("chat", body.evaluator or body.coder), ("code", body.verifier)) if target and target.provider == routing.ROUTER}
+        if modes:
+            known, preferences = await routing.candidates(state), await routing.config(state)
+            author = None if body.coder.provider == routing.ROUTER else body.coder.model
+            unknown = body.coder.provider != routing.ROUTER and routing.is_open(body.coder.provider, body.coder.model)
+            if unknown:
+                raise HTTPException(status_code=400, detail="実装するモデルが OpenRouter 任せだと、確認の担当を別のモデルにできるか分かりません。実装するモデルを指定するか、確認の担当を直接選んでください")
+            if not all(can_check(known, preferences, mode, author) for mode in modes):
+                raise HTTPException(status_code=400, detail="自動ルーティングでの確認には、実装とは別のモデルが必要です。使えるモデルを増やすか、担当を直接選んでください")
 
     # What the request leaves out comes from the project's saved VerifyContract.
     def load_saved_contract():

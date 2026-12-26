@@ -25,9 +25,27 @@ def _positive_min(a: int | float | None, b: int | float | None) -> int | float |
     return min(vals) if vals else None
 
 
+TOKEN_KEYS = ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens")
+
+
+def add_usage(total: dict[str, Any], usage: dict[str, Any] | None) -> dict[str, Any]:
+    """Adds the usage of one more turn, in place: whole tokens, dollars, and whether a part of the dollars is an
+    estimate. What says something about a single turn only (context window, model) is left out."""
+    for key in TOKEN_KEYS:
+        raw = (usage or {}).get(key)
+        if isinstance(raw, (int, float)) and raw > 0:
+            total[key] = total.get(key, 0) + int(raw)
+    cost = (usage or {}).get("costUsd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+        total["costUsd"] = float(total.get("costUsd", 0.0)) + float(cost)
+        if (usage or {}).get("costEstimated"):
+            total["costEstimated"] = True
+    return total
+
+
 @dataclass(frozen=True)
 class BudgetViolation:
-    reason: str  # max_seconds | max_tokens | max_consecutive_tool_errors
+    reason: str  # max_seconds | max_tokens | max_cost_usd | max_consecutive_tool_errors
     limit: int | float
     observed: int | float
     message: str
@@ -57,6 +75,7 @@ class RunBudget:
     max_seconds: float | None = None
     max_tokens: int | None = None
     max_consecutive_tool_errors: int | None = None
+    max_cost_usd: float | None = None
 
     def normalized(self) -> RunBudget:
         return RunBudget(
@@ -67,9 +86,10 @@ class RunBudget:
                 if self.max_consecutive_tool_errors and self.max_consecutive_tool_errors > 0
                 else None
             ),
+            max_cost_usd=float(self.max_cost_usd) if self.max_cost_usd and self.max_cost_usd > 0 else None,
         )
 
-    def effective(self, global_max_seconds: int = 0, global_max_tokens: int = 0) -> RunBudget:
+    def effective(self, global_max_seconds: int = 0, global_max_tokens: int = 0, global_max_cost_usd: float = 0) -> RunBudget:
         """Clamp against global `.env` ceilings so a request can only be stricter, never looser."""
         norm = self.normalized()
         max_sec = _positive_min(norm.max_seconds, global_max_seconds if global_max_seconds > 0 else None)
@@ -78,11 +98,12 @@ class RunBudget:
             max_seconds=float(max_sec) if max_sec is not None else None,
             max_tokens=int(max_tok) if max_tok is not None else None,
             max_consecutive_tool_errors=norm.max_consecutive_tool_errors,
+            max_cost_usd=_positive_min(norm.max_cost_usd, global_max_cost_usd),
         )
 
     def active(self) -> bool:
         norm = self.normalized()
-        return any(v is not None for v in (norm.max_seconds, norm.max_tokens, norm.max_consecutive_tool_errors))
+        return any(v is not None for v in (norm.max_seconds, norm.max_tokens, norm.max_consecutive_tool_errors, norm.max_cost_usd))
 
     def to_dict(self) -> dict[str, Any]:
         norm = self.normalized()
@@ -90,6 +111,7 @@ class RunBudget:
             "max_seconds": norm.max_seconds,
             "max_tokens": norm.max_tokens,
             "max_consecutive_tool_errors": norm.max_consecutive_tool_errors,
+            "max_cost_usd": norm.max_cost_usd,
         }
 
     @classmethod
@@ -100,6 +122,7 @@ class RunBudget:
             max_seconds=data.get("max_seconds"),
             max_tokens=data.get("max_tokens"),
             max_consecutive_tool_errors=data.get("max_consecutive_tool_errors"),
+            max_cost_usd=data.get("max_cost_usd"),
         ).normalized()
 
 
@@ -131,6 +154,18 @@ class BudgetTracker:
                 message=f"実行時間の上限（{self.budget.max_seconds:.0f}秒）を超えたため停止しました",
             )
         return None
+
+    def check_cost(self, spent: float | None, *, starting: bool = False) -> BudgetViolation | None:
+        """`starting`: before a turn, when a used-up budget leaves nothing to spend."""
+        limit = self.budget.max_cost_usd
+        if limit is None or not spent or (spent < limit if starting else spent <= limit):
+            return None
+        return BudgetViolation(
+            reason="max_cost_usd",
+            limit=limit,
+            observed=round(spent, 6),
+            message=f"費用（${spent:.4f}）が上限（${limit:g}）に達したため停止しました",
+        )
 
     def observe_update(
         self,
@@ -177,7 +212,7 @@ class BudgetTracker:
                         "を超えたため停止しました"
                     ),
                 )
-        return None
+        return self.check_cost((usage or {}).get("costUsd"))
 
 
 @dataclass(frozen=True)

@@ -287,3 +287,11 @@ def test_plan_mode_is_stored_passed_to_the_turn_and_follows_the_agent(code_clien
         assert client.get(f"/api/conversations/{conversation['id']}").json()["plan_mode"] is expected_after
     assert seen == [True, False]
     assert client.patch(f"/api/conversations/{conversation['id']}", json={"plan_mode": False}).json()["plan_mode"] is False
+
+
+def test_what_the_service_said_tells_whether_another_model_could_answer():
+    from omniws.agents.acp import AcpError
+    from omniws.agents.opencode import failure_code
+    assert failure_code(AcpError(-32603, "Internal error", {"statusCode": 429})) == "rate_limit"
+    assert failure_code(AcpError(-32603, "Rate limit exceeded")) == "rate_limit" and failure_code(AcpError(-32603, "Overloaded")) == "overloaded"
+    assert failure_code(AcpError(-32603, "file has 4290 lines")) == "unknown"

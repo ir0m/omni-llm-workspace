@@ -4,7 +4,7 @@ import time
 
 from fastapi import APIRouter, Request
 
-from .. import app_settings
+from .. import app_settings, routing
 from ..agents.jsonrpc import RpcError
 from ..agents.opencode import FREE, PROVIDER_IDS
 from ..providers.base import ProviderError
@@ -28,6 +28,13 @@ async def list_executors(request: Request, refresh: bool = False):
     """What can take a turn. Providers answer Chat directly; in Code, OpenCode runs their models.
     OpenCode's free models are listed only when OMNI_ALLOW_OPENCODE_FREE is set."""
     state = request.app.state
+    overview = await overview_of(state, refresh)
+    overview.append(await routing.entry(state, overview))  # at the end: nothing starts with it by itself
+    return overview
+
+
+async def overview_of(state, refresh: bool = False) -> list[dict]:
+    """Everything a turn can be sent to, without the automatic routing (which chooses among these)."""
     overview = await state.registry.overview(refresh)
     opencode = state.agents.get("opencode")
     code = bool(opencode and opencode.installed())
@@ -132,7 +139,7 @@ def config(request: Request):
     state = request.app.state
     settings = state.settings
     return {"approval_default": settings.omni_approval_default, "approval_max": settings.omni_approval_max,
-            "capabilities": ["native_sessions", "project_files", "settings", "run_input", "terminal", "worktrees", "native_session_actions", "agy", "mcp", "context", "file_edit", "compile", "shared_log", "git_actions", "scripts", "workflows", "spaces"], "restart_required": restart_required(state),
+            "capabilities": ["native_sessions", "project_files", "settings", "run_input", "terminal", "worktrees", "native_session_actions", "agy", "mcp", "context", "file_edit", "compile", "shared_log", "git_actions", "scripts", "workflows", "spaces", "routing"], "restart_required": restart_required(state),
             "allow_shell": settings.omni_allow_shell, "allow_network": settings.omni_allow_network,
             "outside_read": settings.omni_outside_read, "outside_write": settings.omni_outside_write, "shell_deny": settings.shell_deny(),
             "allow_opencode_free": settings.omni_allow_opencode_free,

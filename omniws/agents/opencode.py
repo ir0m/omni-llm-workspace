@@ -14,6 +14,7 @@ import difflib
 import hashlib
 import json
 import os
+import re
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -33,6 +34,14 @@ PROVIDER_IDS = {"anthropic": "anthropic", "openai": "openai", "gemini": "google"
 KEY_VARIABLES = {"anthropic_api_key": "ANTHROPIC_API_KEY", "openai_api_key": "OPENAI_API_KEY",
                  "gemini_api_key": "GOOGLE_GENERATIVE_AI_API_KEY", "openrouter_api_key": "OPENROUTER_API_KEY"}
 FREE = "opencode_free"
+# ACP has no error codes for these; the message or the data of the error quotes what the model's service said
+RATE_LIMITED = re.compile(r"\b429\b|rate.?limit|too many requests|quota|resource.?exhausted|usage limit", re.I)
+OVERLOADED = re.compile(r"\b5(?:0[0234]|29)\b|overloaded|service unavailable|at capacity", re.I)
+
+
+def failure_code(exc: AcpError) -> str:
+    said = f"{exc.message} {json.dumps(exc.data, ensure_ascii=False, default=str) if exc.data else ''}"
+    return "rate_limit" if RATE_LIMITED.search(said) else "overloaded" if OVERLOADED.search(said) else "unknown"
 
 
 def find_executable() -> str | None:
@@ -357,7 +366,7 @@ class OpenCodeAgent:
                 try:
                     result = await prompting
                 except AcpError as exc:
-                    raise ProviderError("unknown", exc.message or f"{self.label} でエラーが起きました") from exc
+                    raise ProviderError(failure_code(exc), exc.message or f"{self.label} でエラーが起きました") from exc
             except asyncio.CancelledError:
                 connection.notify("session/cancel", {"sessionId": session_id})
                 with contextlib.suppress(Exception):

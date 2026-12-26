@@ -35,7 +35,7 @@ from mcp.types import PaginatedRequestParams
 
 from .agents.base import PermissionRequest
 from .config import Settings
-from .events import Update
+from .events import Update, add_cost
 
 log = logging.getLogger(__name__)
 KEY = "mcp_servers"
@@ -356,6 +356,7 @@ async def chat_with_tools(provider, request, model, tools: ToolSet, ask) -> Asyn
     available = tools.tools
     request.tools = [{"name": tool.exposed, "description": tool.description or tool.name, "schema": tool.schema}
                      for tool in available] or None
+    spent = 0.0  # by the rounds before
     for round_number in range(MAX_ROUNDS):
         request.tool_calls = []
         request.assistant_turn = None
@@ -363,6 +364,7 @@ async def chat_with_tools(provider, request, model, tools: ToolSet, ask) -> Asyn
         try:
             async for update in provider.stream(request, model):
                 streamed = True
+                spent = add_cost(update, spent)
                 yield update
         except Exception as exc:
             code = getattr(exc, "code", "")

@@ -5,7 +5,7 @@ uvx --with playwright==1.56.0 python tests/browser_smoke.py /tmp/omni-smoke [--d
 
 Uses a disposable app whose only executors are a fake API model and a fake OpenCode (tests/fake_acp_agent.py);
 never connects to the user's server or any real service. Screenshots of PC and phone widths go to the folder,
-and failure-<part>.png shows the page when a step fails. The two parts have a server each and run at the same time.
+and failure-<part>.png shows the page when a step fails. The parts have a server each and run at the same time.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -43,9 +43,15 @@ def serve(folder: Path, port: int, dist: Path) -> None:
     from omniws.agents.opencode import OpenCodeAgent
     from omniws.config import Settings
     from omniws.main import create_app
+    from omniws.providers.base import ProviderError
     from omniws.providers.registry import Registry
     from tests.conftest import FakeProvider
     from tests.test_agy import fake_agy_executable
+
+    class Priced(FakeProvider):
+        async def stream(self, request, model=None):
+            async for update in super().stream(request, model):
+                yield {**update, "costUsd": 0.0012, "costEstimated": True} if update["sessionUpdate"] == "usage_update" else update
 
     settings = Settings(
         _env_file=None,
@@ -68,7 +74,7 @@ def serve(folder: Path, port: int, dist: Path) -> None:
     registry = Registry(settings, {"fake": FakeProvider(
         "fake",
         chunks=[f"こんにちは、世界\n\n確認: [main.py](file://{main_py_uri}#L2) / [README](app/README.md#L1)"],
-    ), "reviewer": FakeProvider("reviewer", chunks=[REVIEW]), "researcher": FakeProvider("researcher", chunks=[RESEARCH])})
+    ), "reviewer": FakeProvider("reviewer", chunks=[REVIEW]), "researcher": Priced("researcher", chunks=[RESEARCH]), "busy": FakeProvider("busy", chunks=[], fail=ProviderError("rate_limit"))})
     agents = {
         "opencode": OpenCodeAgent(settings, registry, executable=str(executable)),
         "agy": AgyAgent(settings, executable=agy_exec),
@@ -510,6 +516,140 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     assert history.evaluate(gap) == 40, "switching tabs moved the conversation"
 
 
+def routing_steps(page, base: str, artifacts: Path, project: Path) -> None:
+    """The automatic routing: its settings, a chat, a switch to another model, Code with approvals, and a graph."""
+    from playwright.sync_api import expect
+
+    sidebar, tabs, tab = sign_in(page, base)
+    phone, desktop = {"width": 390, "height": 844}, {"width": 1440, "height": 950}
+    new_tab = tabs.get_by_role("button", name="新しいタブ", exact=True).last
+    dialog = page.get_by_role("dialog", name="設定", exact=True)
+    choose = lambda tier, executor, model="m1": shown(page, f"{tier}のモデル").select_option(f'["{executor}","{model}"]')  # noqa: E731
+
+    # Settings: what is chosen is saved at once and still there after a reload
+    def open_settings() -> None:
+        button(page, "設定メニュー").click()
+        page.get_by_role("menuitem", name="設定", exact=True).click()
+        dialog.get_by_role("button", name="ルーティング・費用", exact=True).click()
+        expect(dialog.get_by_role("radio", name="バランス", exact=False)).to_be_visible()
+
+    expect(button(page, "app")).to_be_visible()
+    open_settings()
+    expect(dialog.get_by_role("radio", name="バランス", exact=False)).to_be_checked()
+    choose("軽量", "researcher")
+    expect(shown(page, "軽量のモデル")).to_have_value('["researcher","m1"]')
+    choose("標準", "busy")
+    expect(shown(page, "標準のモデル")).to_have_value('["busy","m1"]')
+    limit = shown(page, "1回の実行の費用の上限")
+    with page.expect_response("**/api/settings/routing"):
+        limit.fill("0.5")
+        limit.press("Enter")
+    with page.expect_response("**/api/settings/routing"):
+        shown(page, "OpenRouter の提供元の選び方").select_option("price")
+    page.screenshot(path=str(artifacts / "routing-settings.png"))
+    page.reload()
+    open_settings()
+    expect(limit).to_have_value("0.5")
+    expect(shown(page, "標準のモデル")).to_have_value('["busy","m1"]')
+    page.set_viewport_size(phone)
+    page.wait_for_timeout(300)
+    no_overflow(page)
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth"), "settings clipped"
+    page.screenshot(path=str(artifacts / "routing-settings-mobile.png"))
+    shown(page, "OpenRouter の入力の単価の上限").scroll_into_view_if_needed()
+    page.screenshot(path=str(artifacts / "routing-settings-mobile-2.png"))
+    page.set_viewport_size(desktop)
+    dialog.get_by_role("button", name="閉じる").click()
+
+    # A chat: a failed send can be tried again, and the reply says which model it was and why
+    button(page, "プロジェクトなしで新しいチャット", exact=False).click()
+    shown(page, "実行元").select_option("router")
+    expect(shown(page, "ルーティングの方針")).to_have_value("balanced")
+    composer, why = shown(page, "メッセージ"), page.get_by_label("ルーティングの理由").filter(visible=True)
+    composer.fill("こんにちは")
+    page.route("**/api/conversations/*/messages", lambda route: route.abort(), times=1)
+    button(page, "送信").click()
+    expect(page.get_by_role("alert")).to_be_visible()
+    expect(composer).to_have_value("こんにちは")
+    page.get_by_role("alert").get_by_role("button", name="閉じる").click()
+    button(page, "送信").click()
+    expect(page.get_by_text("入口は main.py です").filter(visible=True)).to_be_visible()
+    expect(why).to_contain_text("バランス · 軽量向けの内容 · 設定で指定したモデル")
+    expect(page.get_by_text("約$0.0012").filter(visible=True)).to_be_visible()
+    # The model for harder work is over its limit: another one answers, and it says so
+    composer.fill("この関数を直して")
+    button(page, "送信").click()
+    expect(why).to_have_count(2)
+    expect(why.last).to_contain_text("混雑・上限のため切り替え", timeout=10000)
+    # The next in the order is a subscription's CLI: it gets the conversation so far, and the reply names it
+    expect(page.get_by_text("ok:gemini-4-neon", exact=False).filter(visible=True)).to_be_visible()
+    expect(page.get_by_text("Antigravity（agy） に引き継ぎ（発言2件）", exact=False).filter(visible=True)).to_be_visible()
+    expect(page.get_by_text("· Antigravity（", exact=False).filter(visible=True).first).to_be_visible()
+    expect(shown(page, "実行元")).to_have_value("router")
+    page.screenshot(path=str(artifacts / "routing-chat.png"))
+    page.set_viewport_size(phone)
+    page.wait_for_timeout(350)
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "routing-chat-mobile.png"))
+    page.set_viewport_size(desktop)
+
+    # Code: the choice survives a lost connection and an approval, and other tabs in between
+    page.evaluate("""fetch('/api/settings/routing', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tiers: { light: { provider: 'researcher', model: 'm1' }, heavy: { provider: 'researcher', model: 'm1' },
+        standard: { provider: 'opencode_free', model: 'opencode/alpha-free' } } }) }).then((r) => { if (!r.ok) throw Error(r.status) })""")
+    page.reload()
+    new_tab.click()
+    button(page, "app").click()
+    button(page, "新しいチャット", exact=False).last.click()
+    shown(page, "実行元").select_option("router")
+    shown(page, "承認").select_option("ask")
+    page.route("**/api/runs/*/events", lambda route: route.fulfill(
+        status=200, content_type="text/event-stream", body="retry: 1600\n\n"), times=1)
+    composer.fill("hello.txt を作って")
+    button(page, "送信").click()
+    expect(page.get_by_text("接続が切れました。再接続しています…")).to_be_visible()
+    allow = button(page, "許可")
+    expect(allow).to_be_visible()
+    expect(why).to_contain_text("標準向けの内容")
+    page.screenshot(path=str(artifacts / "routing-approval.png"))
+    tab("こんにちは").click()
+    expect(allow).to_have_count(0)
+    expect(why).to_have_count(2)
+    tab("hello.txt を作って").click()
+    allow.click()
+    expect(page.get_by_text("npm test -- --watch=false").last).to_be_visible()
+    allow.click()
+    expect(page.get_by_text("受け取った: hello.txt を作って")).to_be_visible()
+    expect(why).to_have_count(1)
+    assert (project / "hello.txt").read_text() == "hi\n"
+    expect(shown(page, "実行元")).to_have_value("router")
+
+    # Graphs: the checks follow the author to the routing; a run shows model, reason and what it cost in all
+    shown(page, "app の表示").get_by_role("button", name="グラフ").click()
+    page.get_by_role("radio", name="計画 → 実装 → レビュー", exact=False).click()
+    shown(page, "実装するモデル").select_option("router::balanced")
+    for role in ("計画する", "実地確認する", "レビューする"):
+        expect(shown(page, f"{role}モデル")).to_have_value("router::balanced")
+    expect(page.get_by_text("実地確認とレビューには実装と別のモデルを使います", exact=False).filter(visible=True)).to_be_visible()
+    page.screenshot(path=str(artifacts / "routing-graph-new.png"))
+    page.get_by_role("radio", name="分担して調査").filter(visible=True).click()
+    shown(page, "頼むこと").fill("このプロジェクトの構成を調べる")
+    expect(shown(page, "調査するモデル")).to_have_value("router::balanced")
+    button(page, "始める").click()
+    expect(page.get_by_role("region", name="調査の報告").filter(visible=True)).to_contain_text("入口は main.py です", timeout=15000)
+    summary = page.get_by_label("使うものと場所").filter(visible=True)
+    expect(summary).to_contain_text("調査: 自動ルーティング（バランス）")
+    expect(summary).to_contain_text("費用の合計: 約$0.0060")  # split, three parts, the report
+    button(page, "調査: 完了").click()
+    expect(why.first).to_contain_text("軽量向けの作業")
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "routing-graph.png"))
+    page.set_viewport_size(phone)
+    page.wait_for_timeout(350)
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "routing-graph-mobile.png"))
+
+
 def file_steps(page, base: str, artifacts: Path, project: Path) -> None:
     """Search, files, slides, handwriting, commands, shell, changes, spaces, dragging and phone gestures."""
     from playwright.sync_api import expect
@@ -914,14 +1054,14 @@ def main() -> None:
     for old in artifacts.glob("failure*.png"):
         old.unlink()
     with ThreadPoolExecutor() as pool:
-        parts = {name: pool.submit(run_part, name, steps, artifacts, dist) for name, steps in (("work", work_steps), ("files", file_steps))}
+        parts = {name: pool.submit(run_part, name, steps, artifacts, dist) for name, steps in (("work", work_steps), ("files", file_steps), ("routing", routing_steps))}
     failed = [name for name, part in parts.items() if part.exception()]
     for name in failed:
         print(f"--- {name}: see failure-{name}.png and server-{name}.log")
         traceback.print_exception(parts[name].exception())
     if failed:
         raise SystemExit(1)
-    print(f"PASS: tabs, spaces, split panes, chat, code approvals, graph, files, reload, phone width; screenshots in {artifacts}")
+    print(f"PASS: tabs, spaces, split panes, chat, code approvals, graph, routing, files, reload, phone width; screenshots in {artifacts}")
 
 
 if __name__ == "__main__":

@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, ExternalLink, Mic, Plus, RefreshCw, Server, Settings, Shield, Trash2, UserRound, MessagesSquare, Wrench, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ExternalLink, Mic, Plus, RefreshCw, Server, Settings, Shield, Trash2, UserRound, MessagesSquare, Route, Wrench, X } from 'lucide-react'
 import {
   api, type Accounts, type ApprovalMode, type Executor, type OutsideLimit, type PermissionValues, type Permissions,
-  type McpServer, type McpServerInput, type McpSettings, type ServerStatus, type SessionCounts, type SubscriptionUsage,
+  type RoutingSettings, type RoutingTier, type McpServer, type McpServerInput, type McpSettings, type ServerStatus, type SessionCounts, type SubscriptionUsage,
 } from '../api'
 import { dictationUnavailable } from '../dictation'
 import { HOLD_DELAY, saveSpaceHold, spaceHoldSettings, useSpaceHold } from '../spaceHold'
 import { UsageRow } from './UsageMeter'
 
-type Category = 'accounts' | 'permissions' | 'mcp' | 'input' | 'server' | 'sessions'
+type Category = 'accounts' | 'routing' | 'permissions' | 'mcp' | 'input' | 'server' | 'sessions'
 const CATEGORIES: { id: Category; label: string; icon: typeof Settings }[] = [
   { id: 'accounts', label: 'アカウント・CLI', icon: UserRound },
+  { id: 'routing', label: 'ルーティング・費用', icon: Route },
   { id: 'permissions', label: '権限', icon: Shield },
   { id: 'mcp', label: 'MCP ツール', icon: Wrench },
   { id: 'input', label: '入力', icon: Mic },
@@ -74,6 +75,7 @@ export default function SettingsDialog(props: Props) {
           {category && (
             <section className="min-w-0 flex-1 overflow-y-auto p-4">
               {category === 'accounts' && <AccountsPane executors={props.executors} onChanged={props.onChanged} />}
+              {category === 'routing' && <RoutingPane executors={props.executors} onChanged={props.onChanged} />}
               {category === 'permissions' && <PermissionsPane onChanged={props.onChanged} />}
               {category === 'server' && <ServerPane />}
               {category === 'mcp' && <McpPane onChanged={props.onChanged} />}
@@ -199,7 +201,7 @@ function AccountsPane({ executors, onChanged }: { executors: Executor[]; onChang
 
   if (!data) return error ? <Problem text={error} /> : <Loading />
   const { codex, claude, agy } = data
-  const others = executors.filter((item) => item.kind !== 'subscription')
+  const others = executors.filter((item) => item.kind !== 'subscription' && item.kind !== 'router')
   return (
     <div>
       <Problem text={error} />
@@ -286,7 +288,7 @@ function ModelDefaults({ executors, defaults, onSaved }: {
   onSaved: (defaults: Accounts['model_defaults']) => void
 }) {
   const [error, setError] = useState<string | null>(null)
-  const usable = executors.filter((item) => item.configured && item.models.length > 0)
+  const usable = executors.filter((item) => item.configured && item.models.length > 0 && item.kind !== 'router')
 
   function save(executor: string, model: string | null, effort: string | null) {
     setError(null)
@@ -322,6 +324,124 @@ function ModelDefaults({ executors, defaults, onSaved }: {
         })}
       </ul>
     </Card>
+  )
+}
+
+// --- ルーティング・費用 ------------------------------------------------------------------------------------
+
+const TIERS: { id: RoutingTier; label: string; help: string }[] = [
+  { id: 'light', label: '軽量', help: '短い質問・要約・分担・調査' },
+  { id: 'standard', label: '標準', help: 'ふつうの作業・実装・確認' },
+  { id: 'heavy', label: '高性能', help: '設計・計画・まとめ・やり直し' },
+]
+const SORTS = [['', 'OpenRouter に任せる'], ['price', '安い順'], ['throughput', '出力が速い順'], ['latency', '応答開始が早い順']] as const
+
+/** A number that is saved when the field is left. Empty means none. */
+function Amount({ label, value, placeholder, onSave }: { label: string; value: number | null; placeholder?: string; onSave: (value: number | null) => void }) {
+  const [text, setText] = useState(value === null ? '' : String(value))
+  useEffect(() => setText(value === null ? '' : String(value)), [value])
+  const save = () => {
+    const next = text.trim() === '' ? null : Number(text)
+    if (next !== null && !(next > 0)) setText(value === null ? '' : String(value))
+    else if (next !== value) onSave(next)
+  }
+  return <input type="number" inputMode="decimal" min="0" step="any" aria-label={label} value={text} placeholder={placeholder ?? 'なし'} className={`${select} w-24`}
+    onChange={(event) => setText(event.target.value)} onBlur={save} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+}
+
+function RoutingPane({ executors, onChanged }: { executors: Executor[]; onChanged: () => void }) {
+  const [data, setData] = useState<RoutingSettings | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [price, setPrice] = useState<{ prompt: number | null; completion: number | null }>({ prompt: null, completion: null })
+  const take = useCallback((next: RoutingSettings) => {
+    setData(next)
+    setPrice(next.values.openrouter_max_price ?? { prompt: null, completion: null })
+  }, [])
+  useEffect(() => { api.routing().then(take).catch((caught) => setError(failure(caught))) }, [take])
+
+  function save(changes: Parameters<typeof api.setRouting>[0]) {
+    setError(null)
+    api.setRouting(changes).then((next) => { take(next); onChanged() }).catch((caught) => {
+      setError(failure(caught))
+      api.routing().then(take).catch(() => { /* the first error is shown */ })
+    })
+  }
+  function savePrice(next: typeof price) {
+    setPrice(next)
+    // One of the two alone is no limit yet
+    if (next.prompt && next.completion) save({ openrouter_max_price: { prompt: next.prompt, completion: next.completion } })
+    else if (!next.prompt && !next.completion) save({ openrouter_max_price: null })
+  }
+
+  if (!data) return error ? <Problem text={error} /> : <Loading />
+  const { values, limits, profiles } = data
+  const usable = executors.filter((item) => item.kind !== 'router' && item.configured && item.models.length > 0)
+  const openrouter = executors.some((item) => item.id === 'openrouter' && item.configured)
+  const row = 'flex flex-wrap items-center gap-x-3 gap-y-1 py-2'
+  return (
+    <div>
+      <p className="mb-3 text-xs text-muted">実行元で「自動ルーティング」を選んだときの決め方です。モデルはこのサーバーの中のルールで選び、選ぶために内容を外部へ送ることはありません。</p>
+      <Problem text={error} />
+      <Card title="既定の方針">
+        <div role="radiogroup" aria-label="既定の方針" className="grid gap-2 sm:grid-cols-2">
+          {profiles.map((item) => <button key={item.id} type="button" role="radio" aria-checked={values.profile === item.id} onClick={() => save({ profile: item.id })}
+            className={`rounded-xl border p-2.5 text-left ${values.profile === item.id ? 'border-accent bg-accent/5' : 'border-border hover:border-accent/60'}`}>
+            <span className="block font-medium">{item.name}</span><span className="block text-xs text-muted">{item.description}</span></button>)}
+        </div>
+        <label className="flex items-start gap-2 pt-1"><input type="checkbox" className="mt-1" checked={values.prefer_subscription} onChange={(event) => save({ prefer_subscription: event.target.checked })} />
+          <span>同じくらい合うモデルなら、APIよりサブスクを使う<span className="block text-xs text-muted">残量が少ないサブスク（85%以上）は避けます。</span></span></label>
+        <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={values.prefer_local} onChange={(event) => save({ prefer_local: event.target.checked })} />
+          <span>ローカルLLMを最優先にする<span className="block text-xs text-muted">「品質優先」のときは、難しさに合うモデルを先に選びます。</span></span></label>
+      </Card>
+
+      <Card title="難しさごとのモデル">
+        <p className="text-xs text-muted">指定がなければ、使えるモデルから自動で選びます。単価が分からないAPIのモデルや無料モデルは、ここで指定したときだけ使います。</p>
+        <ul className="divide-y divide-border">
+          {TIERS.map((tier) => {
+            const target = values.tiers[tier.id]
+            const key = target ? JSON.stringify([target.provider, target.model]) : ''
+            const listed = !target || usable.some((item) => item.id === target.provider && item.models.some((model) => model.id === target.model))
+            return <li key={tier.id} className={row}>
+              <div className="min-w-0 basis-40"><p>{tier.label}</p><p className="text-xs text-muted">{tier.help}</p></div>
+              <select value={key} aria-label={`${tier.label}のモデル`} className={`${select} min-w-0 flex-1`} onChange={(event) => {
+                const [provider, model] = event.target.value ? JSON.parse(event.target.value) as [string, string] : []
+                save({ tiers: { ...values.tiers, [tier.id]: provider && model ? { provider, model } : null } })
+              }}>
+                <option value="">自動で選ぶ</option>
+                {!listed && target && <option value={key}>{target.provider} / {target.model}（今は使えません）</option>}
+                {usable.map((item) => <optgroup key={item.id} label={item.label}>{item.models.map((model) =>
+                  <option key={model.id} value={JSON.stringify([item.id, model.id])}>{model.name}{model.price ? `（$${model.price.input} / $${model.price.output}）` : ''}</option>)}</optgroup>)}
+              </select>
+            </li>
+          })}
+        </ul>
+        <p className="text-xs text-muted">（ ）内は100万トークンあたりの入力 / 出力の単価です。</p>
+      </Card>
+
+      <Card title="費用の上限">
+        <div className={row}>
+          <div className="min-w-0 flex-1 basis-48"><p>1回の実行の上限（ドル）</p>
+            <p className="text-xs text-muted">1つの返答、またはグラフ全体で使うAPIの費用です。超えると止まります。{limits.max_cost_usd ? `上限: $${limits.max_cost_usd}（.env）` : '空なら無制限です。'}</p></div>
+          <Amount label="1回の実行の費用の上限" value={values.max_cost_usd || null} onSave={(value) => save({ max_cost_usd: value })} />
+        </div>
+        <p className="text-xs text-muted">費用はサービスが返した額か、公開されている単価からの概算（「約」と表示）です。サブスク・ローカル・単価の分からないモデルは含みません。</p>
+      </Card>
+
+      <Card title="OpenRouter">
+        {!openrouter && <p className="text-xs text-muted">OpenRouter は未設定です。設定すると、次の条件で送ります。</p>}
+        <div className={row}>
+          <p className="min-w-0 flex-1 basis-48">提供元の選び方</p>
+          <select value={values.openrouter_sort} aria-label="OpenRouter の提供元の選び方" className={select} onChange={(event) => save({ openrouter_sort: event.target.value as typeof values.openrouter_sort })}>
+            {SORTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+        </div>
+        <div className={row}>
+          <div className="min-w-0 flex-1 basis-48"><p>単価の上限（ドル / 100万トークン）</p>
+            <p className="text-xs text-muted">これより高い提供元には送りません。入力と出力の両方を決めてください。{limits.openrouter_max_price ? `上限: 入力 $${limits.openrouter_max_price.prompt}・出力 $${limits.openrouter_max_price.completion}（.env）` : ''}</p></div>
+          <span className="flex items-center gap-1.5 text-xs text-muted">入力<Amount label="OpenRouter の入力の単価の上限" value={price.prompt} onSave={(value) => savePrice({ ...price, prompt: value })} />
+            出力<Amount label="OpenRouter の出力の単価の上限" value={price.completion} onSave={(value) => savePrice({ ...price, completion: value })} /></span>
+        </div>
+      </Card>
+    </div>
   )
 }
 
