@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUp, File as FileIcon, MessageSquarePlus, Mic, MicOff, Paperclip, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
+import { ArrowUp, File as FileIcon, MessageSquarePlus, Mic, MicOff, Paperclip, SlidersHorizontal, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
 import {
   api, attachmentsOf, attachmentUrl, textOf, uploadAttachment, type AiContextPack, type AttachmentInfo, type ApprovalMode, type Draft, type Mode,
   type McpServer, type PermissionAsk, type Target,
@@ -11,13 +11,14 @@ import ApprovalCard from './ApprovalCard'
 import ContextPanel from './ContextPanel'
 import { dictationUnavailable, LANGUAGES, saveLanguage, savedLanguage, useDictation } from '../dictation'
 import { useSpaceHold } from '../spaceHold'
+import { useComposerFold } from '../composerFold'
 import ExecutorPicker, { firstTarget, startTarget, usable } from './ExecutorPicker'
 import type { Shell } from '../shell'
 import type { Place, Tab } from '../spaces'
 import MessageView from './MessageView'
 import PlanBar from './PlanBar'
 import ProjectPicker from './ProjectPicker'
-import UsageMeter from './UsageMeter'
+import UsageMeter, { usageHigh } from './UsageMeter'
 import { attach, sizeLabel } from '../attach'
 
 const LAST_TARGET = 'omni.lastTarget'
@@ -192,6 +193,7 @@ export default function ChatView(props: Props) {
   const [followup, setFollowup] = useState<{ text: string; files: AttachmentInfo[] } | null>(null)
   // "Continue with another executor" after a usage limit: the message to send again and where to
   const [retry, setRetry] = useState<{ text: string; files: AttachmentInfo[]; target: Target | null } | null>(null)
+  const fold = useComposerFold()
   const sendLock = useRef(false)
   const inputValue = useRef(input)
   inputValue.current = input
@@ -464,6 +466,9 @@ export default function ChatView(props: Props) {
   const liveAgent = messages.find((message) => message.id === live?.messageId)?.agent
   const maxLevel = LEVELS.indexOf(config?.approval_max ?? 'auto')
   const rules = detail?.allow_rules ?? []
+  // Nothing can be sent before these are chosen, so the settings stay in view until then
+  const mustChoose = !target || (mode === 'code' && !project)
+  const folded = fold.folded && !mustChoose
 
   const controls = (
     <fieldset disabled={!!live || sending} aria-label="この会話の設定" className="flex min-w-0 flex-wrap items-center gap-1.5 disabled:opacity-60">
@@ -562,6 +567,7 @@ export default function ChatView(props: Props) {
               projects={projects}
               onOpenFile={(target) => shell.openFile(target, tab.id)}
               onFork={() => fork(message.id)}
+              hideUsage={folded}
               onRetryElsewhere={index === messages.length - 1 && !live ? () => retryElsewhere(index) : undefined}
             />
           ))}
@@ -604,7 +610,7 @@ export default function ChatView(props: Props) {
             <button onClick={() => setRetry(null)} className="text-muted">やめる</button>
           </div>
         )}
-        {config?.capabilities?.includes('context') && detail && !live && !sending && <ContextPanel detail={detail} target={target} onChanged={() => load(detail.id).catch(onError)} onError={onError} />}
+        {!folded && config?.capabilities?.includes('context') && detail && !live && !sending && <ContextPanel detail={detail} target={target} onChanged={() => load(detail.id).catch(onError)} onError={onError} />}
         {blocked && <p className="mx-auto mb-2 max-w-3xl text-center text-xs text-warn">{blocked}</p>}
         {reconnecting && <p role="status" className="mx-auto mb-2 max-w-3xl text-center text-xs text-warn">接続が切れました。再接続しています…</p>}
         {!!detail?.pending_inputs?.some((item) => item.status === 'queued') && (
@@ -622,7 +628,7 @@ export default function ChatView(props: Props) {
             ))}
           </div>
         )}
-        {mcpShown.length > 0 && (
+        {!folded && mcpShown.length > 0 && (
           <div className="mx-auto mb-1.5 flex max-w-3xl flex-wrap items-center gap-1.5 text-xs" aria-label="この会話で使うMCPツール">
             <Wrench className="size-3.5 text-muted" aria-hidden />
             {mcpShown.map((server) => {
@@ -677,22 +683,31 @@ export default function ChatView(props: Props) {
                 className="shrink-0 rounded p-1 text-muted hover:text-fg"><X className="size-3.5" aria-hidden /></button>
             </li>)}
           </ul>}
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-1 md:gap-2">
           <input ref={picker} type="file" multiple hidden onChange={(event) => {
             if (event.target.files?.length) addFiles(event.target.files)
             event.target.value = ''  // choosing the same file again still adds it
           }} />
-          <button onClick={() => picker.current?.click()} disabled={!!live || sending || pending.length >= 10}
+          {fold.phone && !mustChoose && (
+            <button onMouseDown={(event) => event.preventDefault() /* keeps the on-screen keyboard as it is */}
+              onClick={() => fold.setFolded(!folded)} aria-expanded={!folded}
+              aria-label={folded ? 'ボタンと使用量を表示' : 'ボタンと使用量を隠す'}
+              title={folded && usageHigh(executor) ? '使用量が上限に近づいています' : folded ? 'ボタンと使用量を表示' : 'ボタンと使用量を隠す'}
+              className={`rounded-xl p-2 ${folded && usageHigh(executor) ? 'text-warn' : folded ? 'text-muted hover:text-fg' : 'text-accent'}`}>
+              <SlidersHorizontal className="size-5" aria-hidden />
+            </button>
+          )}
+          {!folded && <button onClick={() => picker.current?.click()} disabled={!!live || sending || pending.length >= 10}
             className="rounded-xl p-2 text-muted hover:text-fg disabled:opacity-40" aria-label="ファイルを添付"
             title={live ? '応答中は添付できません' : 'ファイルを添付'}>
             <Paperclip className="size-5" aria-hidden />
-          </button>
-          <button onClick={() => dictation.toggle()} disabled={!!voiceBlocked} aria-pressed={dictation.listening}
+          </button>}
+          {(!folded || dictation.listening) && <button onClick={() => dictation.toggle()} disabled={!!voiceBlocked} aria-pressed={dictation.listening}
             aria-label={dictation.listening ? '音声入力を止める' : '音声入力'}
             title={voiceBlocked ?? (dictation.listening ? '音声入力を止める（話した内容は入力欄に残ります）' : '音声入力（ブラウザの音声認識を使います）')}
             className={`rounded-xl p-2 disabled:opacity-40 ${dictation.listening ? 'animate-pulse bg-danger/10 text-danger' : 'text-muted hover:text-fg'}`}>
             {dictation.listening ? <MicOff className="size-5" aria-hidden /> : <Mic className="size-5" aria-hidden />}
-          </button>
+          </button>}
           {dictation.listening && <select value={voiceLanguage} aria-label="音声入力の言語" title="音声入力の言語"
             onChange={(event) => { setVoiceLanguage(event.target.value); saveLanguage(event.target.value); dictation.restart() }}
             className={`mb-1.5 w-[4.5rem] shrink-0 rounded-lg border border-border bg-bg px-1 py-0.5 text-xs text-muted`}>
@@ -746,9 +761,9 @@ export default function ChatView(props: Props) {
             </button>
           )}
           </div>
-          <div className="mt-1.5 border-t border-border pt-2">{controls}</div>
+          {!folded && <div className="mt-1.5 border-t border-border pt-2">{controls}</div>}
         </div>
-        <UsageMeter executor={executor} />
+        {!folded && <UsageMeter executor={executor} />}
       </div>
     </main>
   )

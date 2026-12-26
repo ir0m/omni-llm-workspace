@@ -33,12 +33,16 @@ function tone(percent: number | null): string {
   return 'bg-accent'
 }
 
+/** Whether a usage window is at its limit or close to it. */
+export function usageHigh(executor: Executor | undefined): boolean {
+  return (executor?.usage?.windows ?? []).some((window) => (effective(window) ?? 0) >= WARN_PERCENT)
+}
+
 /** "5時間16% 週16%" for the executor picker. */
 export function usageLabel(executor: Executor): string {
   const windows = executor.usage?.windows ?? []
   if (windows.length === 0) return ''
-  const high = windows.some((window) => (effective(window) ?? 0) >= WARN_PERCENT)
-  return `${high ? ' ⚠' : ''} ${windows.map((window) => `${window.label}${amount(window)}`).join(' ')}`
+  return `${usageHigh(executor) ? ' ⚠' : ''} ${windows.map((window) => `${window.label}${amount(window)}`).join(' ')}`
 }
 
 export function UsageRow({ window, wide }: { window: UsageWindow; wide?: boolean }) {

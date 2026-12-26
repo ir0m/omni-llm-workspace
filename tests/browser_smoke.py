@@ -447,6 +447,31 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     page.wait_for_timeout(350)
     no_overflow(page)
     page.screenshot(path=str(artifacts / "agy-mobile.png"))
+    # On a phone the buttons and the token usage fold away; the choice survives a reload, and a PC never folds
+    tokens = page.get_by_text("入力 4,000 · 出力 120", exact=False).filter(visible=True)
+    quota = page.get_by_text("Gemini 5時間", exact=True).filter(visible=True)
+    around = [shown(page, "この会話の設定"), button(page, "ファイルを添付"), tokens, quota]
+    shown(page, "メッセージ").fill("書きかけ")
+    button(page, "ボタンと使用量を隠す").click()
+    for part in around:
+        expect(part).to_have_count(0)
+    expect(shown(page, "メッセージ")).to_have_value("書きかけ")
+    expect(button(page, "送信")).to_be_enabled()
+    page.reload()
+    expect(button(page, "ボタンと使用量を表示")).to_be_visible()
+    expect(shown(page, "メッセージ")).to_have_value("書きかけ")
+    expect(tokens).to_have_count(0)
+    no_overflow(page)
+    page.screenshot(path=str(artifacts / "chat-folded-mobile.png"))
+    page.set_viewport_size({"width": 1440, "height": 950})
+    for part in around:
+        expect(part).to_be_visible()
+    expect(button(page, "ボタンと使用量を表示")).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 844})
+    button(page, "ボタンと使用量を表示").click()
+    for part in around:
+        expect(part).to_be_visible()
+    shown(page, "メッセージ").fill("")
     page.set_viewport_size({"width": 1440, "height": 950})
     button(page, "設定メニュー").click()
     page.get_by_role("menuitem", name="設定", exact=True).click()

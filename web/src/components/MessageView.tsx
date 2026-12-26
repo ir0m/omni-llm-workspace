@@ -262,7 +262,7 @@ function Attachments({ files }: { files: AttachmentInfo[] }) {
   </ul>
 }
 
-export default function MessageView({ message, providers, streaming, project, projects, onOpenFile, onFork, onRetryElsewhere }: {
+export default function MessageView({ message, providers, streaming, project, projects, onOpenFile, onFork, onRetryElsewhere, hideUsage }: {
   message: Message
   providers: Executor[]
   streaming?: { blocks: Block[]; usage: Usage | null }
@@ -271,6 +271,7 @@ export default function MessageView({ message, providers, streaming, project, pr
   onOpenFile?: (target: DocsTarget) => void
   onFork: () => void
   onRetryElsewhere?: () => void
+  hideUsage?: boolean
 }) {
   if (message.role === 'user') {
     const files = attachmentsOf(message)
@@ -328,7 +329,7 @@ export default function MessageView({ message, providers, streaming, project, pr
       {STATUS_LABEL[message.status] && <p className="mt-2 text-xs text-warn">{STATUS_LABEL[message.status]}</p>}
       {!live && (
         <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted">
-          {usage && <UsageLine usage={usage} />}
+          {usage && !hideUsage && <UsageLine usage={usage} />}
           <span className="ml-auto flex md:opacity-0 md:group-hover:opacity-100">
             {text && <CopyButton text={text} />}
             <button onClick={onFork} className="rounded p-1 hover:text-fg" title="ここから分岐" aria-label="ここから分岐">
