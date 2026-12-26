@@ -538,10 +538,41 @@ class AppWorkflowRuntime:
     def state_hash(self, project: str) -> str:
         return git_state_hash(project_path(self.state.settings.omni_projects_dir, project).resolve())
 
-    async def git_diff_summary(self, project: str, *, max_chars: int = 8000) -> dict[str, Any]:
-        """Everything a graph changed in a folder: in a copy also what was committed there since it was made."""
+    async def baseline(self, project: str, workflow_id: str) -> dict[str, str]:
+        """How a folder looks before the work, so that only what the graph changes is reviewed and committed."""
         settings = self.state.settings
         cwd = project_path(settings.omni_projects_dir, project).resolve()
+        try:
+            return {"base": await asyncio.to_thread(checkpoints.save, cwd, workflow_id, str(uuid.uuid4()), project, settings)}
+        except checkpoints.CheckpointError as exc:
+            is_git = await asyncio.to_thread((cwd / ".git").exists)
+            return {"base_error": f"作業前の状態を記録できませんでした（{exc}）" if is_git else "Git で管理されていないプロジェクトです"}
+
+    async def commit(self, project: str, base: str, message: str) -> dict[str, Any]:
+        settings = self.state.settings
+        denied = policy.denied_by_env(PermissionRequest("commit", "execute", "変更のコミット", command="git commit"), settings)
+        if denied or not settings.omni_allow_shell:
+            return {"error": f"権限の上限により実行できません: {denied or 'コマンドの実行が許可されていません'}"}
+        try:
+            async with self.state.worktree_lock:
+                return await asyncio.to_thread(lambda: checkpoints.commit(ProjectFiles(settings, project), base, project, message, settings))
+        except checkpoints.CheckpointError as exc:
+            return {"error": str(exc)}
+        except FileError as exc:
+            return {"error": exc.message}
+
+    async def git_diff_summary(self, project: str, *, max_chars: int = 8000, base: str | None = None) -> dict[str, Any]:
+        """Everything a graph changed in a folder since `base`, committed or not. Without one (no Git, no first commit,
+        a run from before there was one) what differs from the last commit, in a copy from the commit it was made at."""
+        settings = self.state.settings
+        cwd = project_path(settings.omni_projects_dir, project).resolve()
+        if base:
+            try:
+                done = await asyncio.to_thread(checkpoints.changes, cwd, base, project, settings, max_chars=max_chars)
+                diff = done.diff if len(done.diff) <= max_chars else done.diff[:max_chars] + "\n... (diff truncated)"
+                return {"status": "\n".join(f"{kind} {path}" for kind, path in done.files), "files": [path for _kind, path in done.files], "diff": diff}
+            except checkpoints.CheckpointError as exc:
+                log.warning("comparing with the state before the work failed: %s", exc)
 
         def read_diff() -> dict[str, Any]:
             def run_git(*args: str) -> str | None:
@@ -804,6 +835,7 @@ class WorkflowManager:
             global_max_attempts=self.state.settings.omni_loop_max_attempts,
             max_parallel_ceiling=self.state.settings.omni_workflow_max_parallel,
         )
+        self.check_folder(kind, project, config)
         wf_id = str(uuid.uuid4())
         initial_state: dict[str, Any] = {"project": project}
         if config.get("max_review_rounds") is not None:
@@ -825,6 +857,22 @@ class WorkflowManager:
         self._launch(wf_id, resume_input=None)
         return self.get(wf_id) or snap
 
+    def check_folder(self, kind: str, project: str, config: dict[str, Any], workflow_id: str | None = None) -> None:
+        """Two graphs in one folder would review and commit each other's work: the later one has to wait."""
+        def writes(kind: str, config: dict[str, Any]) -> bool:
+            return kind != "research" and not config.get("use_worktree")
+
+        if not writes(kind, config):
+            return
+        with self.state.sessions() as session:
+            rows = session.scalars(select(WorkflowRun).where(
+                WorkflowRun.project == project, WorkflowRun.status.in_(("pending", "running", "waiting_approval", "paused", "interrupted"))))
+            others = [self.store()._to_snapshot(row) for row in rows if row.id != workflow_id]
+        for other in others:
+            # One that waits with nothing but a plan has not touched the folder yet
+            if writes(other.kind, other.config) and (self.active(other.id) or other.state.get("work_project")):
+                raise ValueError(f"このプロジェクトでは「{other.title}」が進行中です。終わるか停止してから進めてください")
+
     def resume(self, workflow_id: str, *, resume_input: dict[str, Any] | None = None) -> WorkflowSnapshot:
         snap = self.get(workflow_id)
         if snap is None:
@@ -834,6 +882,8 @@ class WorkflowManager:
             raise RuntimeError("workflow_already_running")
         if snap.status not in ("waiting_approval", "interrupted", "paused", "pending"):
             raise ValueError(f"再開できない状態です: {snap.status}")
+        if (resume_input or {}).get("decision") != "reject":
+            self.check_folder(snap.kind, snap.project, snap.config, workflow_id)
         # Transition persisted status before returning so HTTP callers and Inbox immediately observe `running`.
         snap.status = "running"
         snap.pending_gate = None

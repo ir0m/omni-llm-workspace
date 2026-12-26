@@ -82,6 +82,7 @@ class CreateWorkflowBody(BaseModel):
     review_parts: bool = False  # correctness, safety and tests by a review each, at the same time
     max_parallel: int = Field(default=2, ge=1, le=10)
     use_worktree: bool = False
+    auto_commit: bool = True  # what the graph changed, once it is approved (or has passed its check)
     approval_mode: Literal["ask", "auto_edit", "auto"] | None = None
     # The gates that pass by themselves when their conditions are met
     auto_approve: list[Gate] = Field(default_factory=list, max_length=2)
@@ -189,17 +190,21 @@ async def create_workflow(body: CreateWorkflowBody, request: Request):
         "review_parts": body.review_parts,
         "max_parallel": body.max_parallel,
         "use_worktree": body.use_worktree and body.kind != "research",
+        "auto_commit": body.auto_commit and body.kind != "research",
         "approval_mode": policy.clamp(body.approval_mode, state.settings),
         "auto_approve": body.auto_approve,
         "allow_rules": allowed(body.allow_rules, []),
     }
-    snap = state.workflows.create_and_start(
-        kind=body.kind,
-        title=title,
-        project=body.project,
-        config=config,
-        conversation_id=body.conversation_id,
-    )
+    try:
+        snap = state.workflows.create_and_start(
+            kind=body.kind,
+            title=title,
+            project=body.project,
+            config=config,
+            conversation_id=body.conversation_id,
+        )
+    except ValueError as exc:  # another graph is at work in this folder
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return snap.to_dict(include_steps=True)
 
 

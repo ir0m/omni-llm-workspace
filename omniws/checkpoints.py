@@ -1,4 +1,5 @@
-"""The state of a working copy before each turn of a graph, kept as hidden Git refs so it can be brought back.
+"""The state of a folder before a graph works on it, kept as hidden Git refs: what the graph changed can be told apart
+from what was there before, and a working copy can be brought back to how it was before each turn.
 
 A checkpoint is a commit of everything Git doesn't ignore, on top of the commit the copy was at. It lives under
 refs/omni/checkpoints/<workflow>/<id>, outside every branch, and is never pushed by itself. Making one touches
@@ -15,9 +16,11 @@ import tempfile
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import Any, NamedTuple
 
 from .agents.policy import sensitive_path
 from .config import Settings
+from .files import ProjectFiles, parts_of
 
 PREFIX = "refs/omni/checkpoints"
 SIZE_LIMIT = 200 * 1024 * 1024  # of all untracked files together
@@ -96,10 +99,67 @@ def _snapshot(root: Path, index: Path, note: str, settings: Settings, git: Calla
     return _text(git("commit-tree", tree, "-p", "HEAD", data=note.encode()))
 
 
-def save(root: Path, workflow_id: str, checkpoint: str, project: str, settings: Settings) -> None:
+def save(root: Path, workflow_id: str, checkpoint: str, project: str, settings: Settings) -> str:
     with tempfile.TemporaryDirectory(prefix="omni-checkpoint-") as folder:
         commit = _snapshot(root, Path(folder) / "index", project, settings, _quiet(root))
     _git(root, "update-ref", ref_of(workflow_id, checkpoint), commit)
+    return commit
+
+
+class Changes(NamedTuple):
+    files: list[tuple[str, str]]  # (A, M, D or T, path), since the checkpoint
+    unsaved: set[str]  # of these, what the branch doesn't hold yet
+    before: set[str]  # what already differed from the branch at the checkpoint: someone else's work
+    diff: str
+
+
+def _names(raw: bytes) -> list[str]:
+    return [os.fsdecode(item) for item in raw.split(b"\0") if item]
+
+
+def changes(root: Path, base: str, project: str, settings: Settings, *, max_chars: int = 0) -> Changes:
+    """What happened to a folder since a checkpoint, committed or not. Secrets are named, but not in the diff."""
+    git = _quiet(root)
+    options = ("-r", "--relative", "--no-renames")
+    with tempfile.TemporaryDirectory(prefix="omni-checkpoint-") as folder:
+        now = _snapshot(root, Path(folder) / "index", project, settings, git)
+    fields = _names(git("diff-tree", *options, "-z", "--name-status", base, now))
+    files = list(zip(fields[::2], fields[1::2], strict=True))
+    shown = [path for _kind, path in files if not sensitive_path(path, root, settings)][:500]
+    diff = ""
+    if max_chars and shown:
+        # Anything larger than this counts as binary, so one huge file can't fill the memory
+        raw = _git(root, "diff-tree", *options, "-p", "--no-ext-diff", "--no-textconv", "--no-color", base, now, "--", *shown,
+                   options=["-c", "core.bigFileThreshold=1m"])
+        diff = raw.decode("utf-8", "replace")
+    return Changes(files, set(_names(git("diff-tree", *options, "-z", "--name-only", "HEAD", now))),
+                   set(_names(git("diff-tree", *options, "-z", "--name-only", base + "^", base))), diff)
+
+
+def _unfinished(root: Path) -> bool:
+    """A merge, rebase or the like is under way, or another Git command is at work."""
+    return any((root / _text(_git(root, "rev-parse", "--git-path", name))).exists()
+               for name in ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"))
+
+
+def commit(files: ProjectFiles, base: str, project: str, message: str, settings: Settings) -> dict[str, Any]:
+    """Commits what changed since the checkpoint to the current branch, and nothing else: files that were already
+    changed before, secrets, and whatever else is staged stay as they are."""
+    root = files.root
+    if _unfinished(root):
+        raise CheckpointError("Git の操作が途中です。終えるか取り消してからコミットしてください")
+    if not files.git("branch", "--show-current").strip():
+        raise CheckpointError("ブランチを開いていないため、コミットしませんでした")
+    done = changes(root, base, project, settings)
+    left = [path for _kind, path in done.files if path in done.unsaved]
+    skipped = [path for path in left if path in done.before or not files.allowed(parts_of(path))]
+    paths = [path for path in left if path not in set(skipped)]
+    result: dict[str, Any] = {"commit": None, "subject": "", "files": len(paths), "skipped": skipped,
+                              "already": len(done.files) - len(left)}  # an agent committed these itself
+    if paths:
+        result["commit"] = files.git_commit_paths(message, paths)
+        result["subject"] = message.splitlines()[0]
+    return result
 
 
 def _in_the_way(root: Path, now: str, wanted: str) -> str | None:
@@ -135,9 +195,8 @@ def restore(root: Path, branch: str, workflow_id: str, checkpoint: str, undo: st
         raise CheckpointError("保存した状態が見つかりません") from exc
     if _text(_git(root, "log", "-1", "--format=%B", wanted)) != project:
         raise CheckpointError("この作業コピーの状態ではありません")
-    for name in ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
-        if (root / _text(_git(root, "rev-parse", "--git-path", name))).exists():
-            raise CheckpointError("作業コピーで Git の操作が途中です。終えるか取り消してから戻してください")
+    if _unfinished(root):
+        raise CheckpointError("作業コピーで Git の操作が途中です。終えるか取り消してから戻してください")
     git = _quiet(root)
     head = _text(git("rev-parse", "HEAD"))
     base = _text(git("rev-parse", wanted + "^"))

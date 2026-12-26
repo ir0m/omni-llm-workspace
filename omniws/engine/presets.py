@@ -34,8 +34,9 @@ PRESET_CATALOG: list[dict[str, Any]] = [
             "nodes": [
                 _node("worktree", "作業場所", "system", "作業するフォルダを用意します"),
                 _node("coder_verify", "実装と検証", "ai", "実装し、検証コマンドが通るまで直します", loop=True),
+                _node("commit", "コミット", "system", "このグラフが変えたファイルだけをコミットします"),
             ],
-            "edges": [{"from": "worktree", "to": "coder_verify", "label": ""}],
+            "edges": [{"from": "worktree", "to": "coder_verify", "label": ""}, {"from": "coder_verify", "to": "commit", "label": ""}],
         },
     },
     {
@@ -46,7 +47,7 @@ PRESET_CATALOG: list[dict[str, Any]] = [
         "supports_evaluator": True,
         "supports_tasks": False,
         "supports_worktree": True,
-        "default_worktree": True,
+        "default_worktree": False,
         "graph": {
             "nodes": [
                 _node("planner", "計画", "ai", "変更するファイルと手順をまとめます"),
@@ -56,6 +57,7 @@ PRESET_CATALOG: list[dict[str, Any]] = [
                 _node("verifier", "実地確認", "ai", "実際に動かして、壊れないかを試します"),
                 _node("evaluator", "レビュー", "ai", "別のモデルが差分を確認します"),
                 _node("finish_gate", "最終確認", "human", "結果を見て、完了か追加修正かを決めます"),
+                _node("commit", "コミット", "system", "このグラフが変えたファイルだけをコミットします"),
             ],
             "edges": [
                 {"from": "planner", "to": "plan_gate", "label": ""},
@@ -68,27 +70,30 @@ PRESET_CATALOG: list[dict[str, Any]] = [
                 {"from": "evaluator", "to": "coder", "label": "要修正"},
                 {"from": "evaluator", "to": "finish_gate", "label": ""},
                 {"from": "finish_gate", "to": "coder", "label": "追加修正"},
+                {"from": "finish_gate", "to": "commit", "label": ""},
             ],
         },
     },
     {
         "kind": "parallel-fanout",
-        "name": "並列で分担",
-        "description": "独立した作業を同時に進め、同じファイルを変えていないか確かめてから確認を求めます。",
+        "name": "複数の作業を実装",
+        "description": "作業を1つずつ順番に進め、まとめて確認を求めます。作業コピーを使うと同時に進めます。",
         "best_for": "互いに関係のない複数の作業",
         "supports_evaluator": False,
         "supports_tasks": True,
         "supports_worktree": True,
-        "default_worktree": True,
+        "default_worktree": False,
         "graph": {
             "nodes": [
-                _node("fanout", "並列で実装", "ai", "作業ごとに実装し、検証コマンドが通るまで直します", loop=True),
+                _node("fanout", "作業ごとに実装", "ai", "作業ごとに実装し、検証コマンドが通るまで直します", loop=True),
                 _node("aggregate", "結果の集約", "system", "結果をまとめ、変更の重なりを調べます"),
                 _node("finish_gate", "最終確認", "human", "結果を見て完了にします"),
+                _node("commit", "コミット", "system", "このグラフが変えたファイルだけをコミットします"),
             ],
             "edges": [
                 {"from": "fanout", "to": "aggregate", "label": ""},
                 {"from": "aggregate", "to": "finish_gate", "label": ""},
+                {"from": "finish_gate", "to": "commit", "label": ""},
             ],
         },
     },
@@ -159,7 +164,13 @@ class WorkflowRuntime(Protocol):
 
     def state_hash(self, project: str) -> str: ...
 
-    async def git_diff_summary(self, project: str, *, max_chars: int = 8000) -> dict[str, Any]: ...
+    async def git_diff_summary(self, project: str, *, max_chars: int = 8000, base: str | None = None) -> dict[str, Any]: ...
+
+    async def baseline(self, project: str, workflow_id: str) -> dict[str, str]:
+        """Remembers a folder before the work: {"base": …}, or {"base_error": …} where that isn't possible."""
+        ...
+
+    async def commit(self, project: str, base: str, message: str) -> dict[str, Any]: ...
 
     async def create_worktree(self, source_project: str, title: str) -> dict[str, Any]: ...
 
@@ -302,6 +313,10 @@ def _turned_back(ctx: NodeContext) -> str:
     return "作業コピーを前の状態に戻したため、これまでの確認結果は今の内容と合いません" if any(item.get("stale") for item in copies) else ""
 
 
+def _finish_question(ctx: NodeContext) -> str:
+    return "この結果で完了にしてよいですか？" + ("承認すると、このグラフの変更をコミットします。" if ctx.config.get("auto_commit") else "")
+
+
 def _automatic(ctx: NodeContext) -> bool:
     """The user let this gate pass by itself (each gate still has its own conditions)."""
     return ctx.node_id in (ctx.config.get("auto_approve") or [])
@@ -344,6 +359,70 @@ def _note_model(models: list[dict[str, str]], target: ModelTarget, turn: TurnOut
     models.append(used)
 
 
+COMMIT_REQUEST = """
+
+# コミット
+コミットはアプリが最後に行います。自分では git commit を実行しないでください。
+返答の最後に、この作業全体の変更を表すコミットメッセージを次の形で書いてください（プロジェクトに書き方の決まりがあれば従ってください）。
+```commit
+1行目に要約
+
+必要なら本文
+```"""
+_COMMIT_FENCE = re.compile(r"```commit[ \t]*\n(.*?)\n?```", re.S)
+
+
+def commit_message(text: str) -> str:
+    """The message a model wrote for its work, or "" """
+    found = _COMMIT_FENCE.findall(text)
+    return found[-1].replace("\0", "").strip()[:4000] if found else ""
+
+
+async def _place(runtime: WorkflowRuntime, ctx: NodeContext, *, copy: bool, title: str) -> NodeResult:
+    """Where the work happens (the project's own folder unless a copy is wanted), and how it looks before."""
+    source = str(ctx.state.get("project") or ctx.config["project"])
+    made = await runtime.create_worktree(source, ctx.config.get("title") or title) if copy else None
+    project = made["project"] if made else source
+    before = await runtime.baseline(project, ctx.workflow_id)
+    return NodeResult(
+        status="ok",
+        state_patch={"work_project": project, **({"worktree": made} if made else {}), **before},
+        summary=f"Worktree 作成: {project} ({made.get('branch', '')})" if made else f"作業フォルダ: {project}",
+    )
+
+
+def _commit_node(runtime: WorkflowRuntime) -> NodeSpec:
+    async def commit(ctx: NodeContext) -> NodeResult:
+        """The work is done either way: what can't be committed stays in the folder, and the run says why."""
+        if not ctx.config.get("auto_commit"):  # not wanted, or a run from before this step existed
+            return NodeResult(status="ok", summary="コミットなし")
+        title = str(ctx.config.get("title") or ctx.config.get("goal") or ctx.config["project"]).strip().splitlines()[0][:200]
+        results = list(ctx.state.get("fanout_results") or [])
+        project = str(ctx.state.get("work_project") or ctx.config["project"])
+        if not results:
+            jobs = [(project, ctx.state, str(ctx.state.get("commit_message") or "") or title)]
+        elif any(item.get("worktree") for item in results):
+            jobs = [(item["project"], item, item.get("commit_message") or item["task"].splitlines()[0][:200]) for item in results]
+        else:
+            done = [str(item.get("commit_message") or item["task"]).splitlines()[0][:200] for item in results if item["ok"]]
+            single = str(results[0].get("commit_message") or "") if len(results) == 1 else ""
+            jobs = [(project, results[0], single or "\n".join([title, "", *(f"- {line}" for line in done)]).strip())]
+        commits = []
+        for name, before, message in jobs:
+            base = str(before.get("base") or "")
+            commits.append({"project": name, **(await runtime.commit(name, base, message) if base
+                                                else {"error": before.get("base_error") or "作業前の状態を記録できませんでした"})})
+        made = [f"{item['commit']} {item['subject']}" for item in commits if item.get("commit")]
+        failed = [item["error"] for item in commits if item.get("error")]
+        return NodeResult(
+            status="ok",
+            state_patch={"commits": commits},
+            summary="\n".join([*(f"コミットしました: {line}" for line in made), *(f"コミットしませんでした: {reason}" for reason in failed)]) or "コミットする変更はありませんでした",
+        )
+
+    return NodeSpec("commit", "script", commit)
+
+
 async def _run_coder_with_optional_verify(
     runtime: WorkflowRuntime,
     ctx: NodeContext,
@@ -364,6 +443,8 @@ async def _run_coder_with_optional_verify(
              # The routing has to find another model to check it, so it has to be known which one did it
              "checked": ctx.node_id == "coder" and any((ctx.config.get(key) or {}).get("provider") == ROUTER for key in ("verifier", "evaluator" if ctx.config.get("evaluator") else "coder"))}
     authors: list[dict[str, str]] = []
+    if ctx.config.get("auto_commit"):
+        prompt += COMMIT_REQUEST
 
     if contract is None:
         turn = await runtime.run_turn(
@@ -378,9 +459,13 @@ async def _run_coder_with_optional_verify(
         _note_model(authors, target, turn)
         ok = turn.status == "complete"
         summary = (turn.text.strip().splitlines()[0] if turn.text.strip() else turn.status)[:200]
-        return ok, summary, dict(turn.usage), {"turn_status": turn.status, "text": turn.text, "error": turn.error, "models": authors}
+        return ok, summary, dict(turn.usage), {"turn_status": turn.status, "text": turn.text, "error": turn.error, "models": authors,
+                                                    "commit_message": commit_message(turn.text)}
+
+    written = ""
 
     async def run_turn(turn_prompt: str, fresh: bool, meta: dict[str, Any]) -> TurnOutcome:
+        nonlocal written
         turn = await runtime.run_turn(
             project=project,
             target=target,
@@ -391,6 +476,7 @@ async def _run_coder_with_optional_verify(
             metadata={**about, **meta},
         )
         _note_model(authors, target, turn)
+        written = commit_message(turn.text) or written
         return turn
 
     async def verify_fn(cached_hash: str | None) -> VerifyResult:
@@ -410,7 +496,7 @@ async def _run_coder_with_optional_verify(
         fresh_first_turn=fresh_first_turn,
         on_event=on_loop_event,
     )
-    return loop_res.ok, loop_res.reason, dict(loop_res.total_usage), {**loop_res.to_dict(), "models": authors}
+    return loop_res.ok, loop_res.reason, dict(loop_res.total_usage), {**loop_res.to_dict(), "models": authors, "commit_message": written}
 
 
 # --- Preset 1: verify-fix --------------------------------------------------------------------------------
@@ -418,15 +504,7 @@ async def _run_coder_with_optional_verify(
 
 def build_verify_fix_graph(runtime: WorkflowRuntime, *, global_max_attempts: int = 5) -> GraphSpec:
     async def maybe_worktree(ctx: NodeContext) -> NodeResult:
-        source = str(ctx.state.get("project") or ctx.config["project"])
-        if not ctx.config.get("use_worktree"):
-            return NodeResult(status="ok", state_patch={"work_project": source}, summary=f"作業フォルダ: {source}")
-        wt = await runtime.create_worktree(source, ctx.config.get("title") or "verify-fix")
-        return NodeResult(
-            status="ok",
-            state_patch={"work_project": wt["project"], "worktree": wt},
-            summary=f"Worktree 作成: {wt['project']} ({wt.get('branch', '')})",
-        )
+        return await _place(runtime, ctx, copy=bool(ctx.config.get("use_worktree")), title="verify-fix")
 
     async def coder_verify(ctx: NodeContext) -> NodeResult:
         project = str(ctx.state.get("work_project") or ctx.config["project"])
@@ -448,7 +526,7 @@ def build_verify_fix_graph(runtime: WorkflowRuntime, *, global_max_attempts: int
                 usage=usage,
                 error={"code": "verify_failed", "message": summary},
             )
-        return NodeResult(status="ok", state_patch={"verify_loop": detail}, summary=summary, usage=usage)
+        return NodeResult(status="ok", state_patch={"verify_loop": detail, "commit_message": detail["commit_message"]}, summary=summary, usage=usage)
 
     return GraphSpec(
         kind="verify-fix",
@@ -456,10 +534,12 @@ def build_verify_fix_graph(runtime: WorkflowRuntime, *, global_max_attempts: int
         nodes={
             "worktree": NodeSpec("worktree", "worktree_create", maybe_worktree),
             "coder_verify": NodeSpec("coder_verify", "verify_loop", coder_verify),
+            "commit": _commit_node(runtime),
         },
         edges={
             "worktree": lambda _s: "coder_verify",
-            "coder_verify": lambda _s: END,
+            "coder_verify": lambda _s: "commit",
+            "commit": lambda _s: END,
         },
         max_steps=10,
     )
@@ -560,15 +640,7 @@ def build_plan_code_review_graph(
     async def worktree(ctx: NodeContext) -> NodeResult:
         if ctx.state.get("work_project"):
             return NodeResult(status="ok", summary=f"作業フォルダ継続: {ctx.state['work_project']}")
-        source = str(ctx.config["project"])
-        if not ctx.config.get("use_worktree", True):
-            return NodeResult(status="ok", state_patch={"work_project": source}, summary=f"作業フォルダ: {source}")
-        wt = await runtime.create_worktree(source, ctx.config.get("title") or "plan-code-review")
-        return NodeResult(
-            status="ok",
-            state_patch={"work_project": wt["project"], "worktree": wt},
-            summary=f"Worktree 作成: {wt['project']} ({wt.get('branch', '')})",
-        )
+        return await _place(runtime, ctx, copy=bool(ctx.config.get("use_worktree", True)), title="plan-code-review")
 
     async def coder(ctx: NodeContext) -> NodeResult:
         project = str(ctx.state.get("work_project") or ctx.config["project"])
@@ -603,7 +675,8 @@ def build_plan_code_review_graph(
                 usage=usage,
                 error={"code": "coder_failed", "message": summary},
             )
-        return NodeResult(status="ok", state_patch={"coder_result": detail, "coder_models": written_by, "review_feedback": "", "restored": {}}, summary=summary, usage=usage)
+        return NodeResult(status="ok", state_patch={"coder_result": detail, "coder_models": written_by, "review_feedback": "", "restored": {},
+                                                    "commit_message": detail["commit_message"] or ctx.state.get("commit_message") or ""}, summary=summary, usage=usage)
 
     async def verifier(ctx: NodeContext) -> NodeResult:
         target = ModelTarget.from_dict(ctx.config.get("verifier"))
@@ -611,7 +684,7 @@ def build_plan_code_review_graph(
             return NodeResult(status="ok", summary="実地確認なし")
         project = str(ctx.state.get("work_project") or ctx.config["project"])
         trial_round = int(ctx.state.get("trial_round") or 0) + 1
-        diff_info = await runtime.git_diff_summary(project, max_chars=2000)
+        diff_info = await runtime.git_diff_summary(project, max_chars=2000, base=ctx.state.get("base"))
         files = list(diff_info.get("files") or [])
         # From the source project: the copy's may have been changed by the work under test
         steps = await runtime.verify_steps(str(ctx.config["project"]), files)
@@ -647,7 +720,7 @@ def build_plan_code_review_graph(
         )
         changed = ""
         if await asyncio.to_thread(runtime.state_hash, project) != before:
-            now = (await runtime.git_diff_summary(project, max_chars=2000)).get("files") or []
+            now = (await runtime.git_diff_summary(project, max_chars=2000, base=ctx.state.get("base"))).get("files") or []
             names = "、".join([path for path in now if path not in files][:10])
             changed = f"確認中にファイルが変わりました（{names or '変更済みのファイル'}）"
         if turn.status == "complete":
@@ -668,7 +741,7 @@ def build_plan_code_review_graph(
     async def evaluator(ctx: NodeContext) -> NodeResult:
         project = str(ctx.state.get("work_project") or ctx.config["project"])
         target = _target_for(ctx.config, "evaluator", fallback="coder")
-        diff_info = await runtime.git_diff_summary(project, max_chars=24_000)
+        diff_info = await runtime.git_diff_summary(project, max_chars=24_000, base=ctx.state.get("base"))
         review_round = int(ctx.state.get("review_round") or 0) + 1
         rubric_path = str(ctx.config.get("rubric_path") or "").strip()
         trial = ctx.state.get("trial") or {}
@@ -781,7 +854,7 @@ def build_plan_code_review_graph(
                 gate=GateSpec(
                     node_id="finish_gate",
                     title="実装結果の最終確認",
-                    prompt=f"自動では承認しませんでした: {stopped}。" if _automatic(ctx) else "この結果で完了にしてよいですか？",
+                    prompt=f"自動では承認しませんでした: {stopped}。" if _automatic(ctx) else _finish_question(ctx),
                     preview=preview[:4000],
                     options=("approve", "revise", "reject"),
                 ),
@@ -821,7 +894,7 @@ def build_plan_code_review_graph(
     def after_finish_gate(state: dict[str, Any]) -> str:
         if state.get("finish_decision") == "revise":
             return "coder"
-        return END
+        return "commit" if state.get("finish_decision") == "approve" else END
 
     return GraphSpec(
         kind="plan-code-review",
@@ -834,6 +907,7 @@ def build_plan_code_review_graph(
             "verifier": NodeSpec("verifier", "agent_turn", verifier),
             "evaluator": NodeSpec("evaluator", "evaluator", evaluator),
             "finish_gate": NodeSpec("finish_gate", "human_gate", finish_gate),
+            "commit": _commit_node(runtime),
         },
         edges={
             "planner": lambda _s: "plan_gate",
@@ -843,6 +917,7 @@ def build_plan_code_review_graph(
             "verifier": after_verifier,
             "evaluator": after_evaluator,
             "finish_gate": after_finish_gate,
+            "commit": lambda _s: END,
         },
         max_steps=60,
     )
@@ -869,16 +944,23 @@ def build_parallel_fanout_graph(
         target = _target_for(ctx.config, "coder")
         use_worktree = bool(ctx.config.get("use_worktree", True))
         requested_parallel = int(ctx.config.get("max_parallel") or max_parallel_ceiling)
-        limit = max(1, min(requested_parallel, max_parallel_ceiling))
+        # In one folder the work goes one by one: a check must not run on what another one is halfway through
+        limit = max(1, min(requested_parallel, max_parallel_ceiling)) if use_worktree else 1
         sem = asyncio.Semaphore(limit)
+        broken = False
 
         async def run_one(idx: int, task_text: str) -> dict[str, Any]:
+            nonlocal broken
             async with sem:
+                if broken:  # its leftovers would fail the check of everything that follows
+                    return {"index": idx + 1, "task": task_text, "project": source, "worktree": None, "ok": False, "usage": {}, "detail": {},
+                            "summary": "前の作業が失敗したため、始めていません", "changed_files": [], "status_text": ""}
                 work_project = source
                 wt_info = None
                 if use_worktree:
                     wt_info = await runtime.create_worktree(source, f"{idx + 1}. {task_text.splitlines()[0][:80]}")
                     work_project = wt_info["project"]
+                before = await runtime.baseline(work_project, ctx.workflow_id)
                 ok, summary, usage, detail = await _run_coder_with_optional_verify(
                     runtime,
                     ctx,
@@ -889,8 +971,11 @@ def build_parallel_fanout_graph(
                     fresh_first_turn=True,
                     task=idx + 1,
                 )
-                diff_info = await runtime.git_diff_summary(work_project, max_chars=2000)
+                diff_info = await runtime.git_diff_summary(work_project, max_chars=2000, base=before.get("base"))
+                broken = not ok and not use_worktree
                 return {
+                    **before,
+                    "commit_message": detail["commit_message"],
                     "index": idx + 1,
                     "task": task_text,
                     "project": work_project,
@@ -910,8 +995,8 @@ def build_parallel_fanout_graph(
         succeeded = sum(1 for item in results if item["ok"])
         return NodeResult(
             status="ok",
-            state_patch={"fanout_results": results},
-            summary=f"並列実行完了: {succeeded}/{len(results)} 件成功（同時上限 {limit}）",
+            state_patch={"fanout_results": results, **({} if use_worktree else {"work_project": source})},
+            summary=f"{succeeded}/{len(results)} 件成功（{f'同時上限 {limit}' if use_worktree else '順番に実行'}）",
             usage=total_usage,
         )
 
@@ -921,7 +1006,7 @@ def build_parallel_fanout_graph(
         for item in results:
             for path in item.get("changed_files") or []:
                 owners.setdefault(path, []).append(int(item["index"]))
-        overlapping = {path: idxs for path, idxs in owners.items() if len(idxs) > 1}
+        overlapping = {path: idxs for path, idxs in owners.items() if len(idxs) > 1 and any(item.get("worktree") for item in results)}
         lines = []
         for item in results:
             mark = "OK" if item["ok"] else "NG"
@@ -947,11 +1032,11 @@ def build_parallel_fanout_graph(
         if ctx.resume_input is None:
             return NodeResult(
                 status="wait_human",
-                summary="並列結果の確認待ち",
+                summary="結果の確認待ち",
                 gate=GateSpec(
                     node_id="finish_gate",
-                    title="並列タスクの結果確認",
-                    prompt=f"自動では承認しませんでした: {stopped}。" if _automatic(ctx) else "この結果で完了にしてよいですか？",
+                    title="作業の結果確認",
+                    prompt=f"自動では承認しませんでした: {stopped}。" if _automatic(ctx) else _finish_question(ctx),
                     preview=str(ctx.state.get("aggregate_report") or "")[:40_000],
                     options=("approve", "reject"),
                 ),
@@ -960,7 +1045,7 @@ def build_parallel_fanout_graph(
         return NodeResult(
             status="ok",
             state_patch={"finish_decision": decision},
-            summary="並列ワークフローを確認完了しました" if decision == "approve" else "却下して終了しました",
+            summary="最終確認が完了しました" if decision == "approve" else "却下して終了しました",
         )
 
     return GraphSpec(
@@ -970,11 +1055,13 @@ def build_parallel_fanout_graph(
             "fanout": NodeSpec("fanout", "parallel_map", fanout),
             "aggregate": NodeSpec("aggregate", "script", aggregate),
             "finish_gate": NodeSpec("finish_gate", "human_gate", finish_gate),
+            "commit": _commit_node(runtime),
         },
         edges={
             "fanout": lambda _s: "aggregate",
             "aggregate": lambda _s: "finish_gate",
-            "finish_gate": lambda _s: END,
+            "finish_gate": lambda state: "commit" if state.get("finish_decision") == "approve" else END,
+            "commit": lambda _s: END,
         },
         max_steps=10,
     )

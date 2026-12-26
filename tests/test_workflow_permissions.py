@@ -50,6 +50,18 @@ class Worker:
         yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "できました"}}
 
 
+class Editor(Worker):
+    """Does its work without asking, and says how to commit it."""
+
+    text = "changed\n"
+
+    async def run(self, turn):
+        self.prompt = turn.prompt
+        (turn.cwd / "a.txt").write_text(self.text)
+        (turn.cwd / "日本 語.txt").write_text("NEW\n")
+        yield {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "できました\n```commit\nChange a\n\n- because\n```"}}
+
+
 @pytest.fixture
 def make(tmp_path):
     """An app with a project; the same data when made again (a restarted server)."""
@@ -62,7 +74,7 @@ def make(tmp_path):
             for args in (["init", "-q"], ["add", "."], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "init"]):
                 subprocess.run(["git", "-C", str(root), *args], check=True)
         registry = Registry(settings, {"review": FakeProvider("review", chunks=[review])})
-        return create_app(settings, web_dist=Path("/nonexistent"), registry=registry, agents={"worker": Worker(), **(agents or {})})
+        return create_app(settings, web_dist=Path("/nonexistent"), registry=registry, agents={"worker": Worker(), "editor": Editor(), **(agents or {})})
     return build
 
 
@@ -116,7 +128,7 @@ def test_a_command_waits_for_the_user_and_can_be_remembered(make):
         assert client.post(url, json={"outcome": "allow"}).status_code == 404
 
         [turn] = turns(client, run)
-        assert turn["status"] == "complete" and turn["prompt"] == "直す"
+        assert turn["status"] == "complete" and turn["prompt"].startswith("直す\n\n# コミット")
         assert [(entry["outcome"], entry["automatic"]) for entry in turn["decisions"]] == [("allow", True), ("allow_always", False), ("allow", True)]
         assert [block["output"] for block in turn["blocks"] if block["type"] == "tool_call"] == ["PASS"] * 3
         [check] = [entry for entry in client.get(f"/api/workflows/{run}/output").json()["entries"] if entry["type"] == "check"]
@@ -344,7 +356,7 @@ def test_a_run_is_deleted_with_its_record_but_not_its_files(make):
 def test_a_copy_with_changes_is_only_removed_on_purpose(make):
     with TestClient(make()) as client:
         login(client)
-        run = start(client, approval_mode="ask", use_worktree=True)
+        run = start(client, approval_mode="ask", use_worktree=True, auto_commit=False)
         copy = asked(client)["place"]
         url = f"/api/projects/{copy}/worktree"
         assert client.delete(url, params={"discard": True}).status_code == 409  # a graph works there
@@ -374,7 +386,8 @@ def test_planning_and_review_see_the_project_but_no_secrets(make, tmp_path):
         prompts = {turn["node_id"]: turn["prompt"] for turn in turns(client, run)}
         assert "# a.txt の内容\na\n" in prompts["planner"] and "NOTES" in prompts["planner"] and "other.txt" in prompts["planner"]
         assert "server.pem" not in prompts["planner"]
-        assert "新規ファイル: new.txt\nhi" in prompts["evaluator"]
+        assert "+++ b/new.txt\n@@ -0,0 +1 @@\n+hi" in prompts["evaluator"]
+        assert "UNRELATED" not in prompts["evaluator"].split("# Git 差分抜粋")[1].split("```\n\n")[0]  # it was there before
         for text in (prompts["planner"], prompts["evaluator"]):
             assert [word for word in ("SECRET", "OUTSIDE", "IGNORED") if word in text] == []
         assert "プロジェクトのファイル一覧" not in prompts["coder"]  # it has its own tools
@@ -418,7 +431,7 @@ def test_the_review_sees_what_was_committed_in_the_copy_but_no_secrets(make):
         waiting = status(client, run, "waiting_approval", "failed")
         prompt = next(turn["prompt"] for turn in turns(client, run) if turn["node_id"] == "evaluator")
         assert "+COMMITTED" in prompt and "+NEW-COMMITTED" in prompt and "LEFT" in prompt and "SECRET-NEW" not in prompt
-        assert waiting["state"]["diff_summary"]["files"] == ["a.txt", "server.pem", "日本語.txt", "b.txt"]
+        assert waiting["state"]["diff_summary"]["files"] == ["a.txt", "b.txt", "server.pem", "日本語.txt"]
 
 
 def test_the_inbox_lists_a_graph_at_work(make):
@@ -446,6 +459,7 @@ def test_the_rubric_has_to_be_a_readable_file_of_the_project(make):
         run = start(client, "plan-code-review", approval_mode="auto", auto_approve=["plan_gate"])
         status(client, run, "waiting_approval", "failed")
         assert "例外を握りつぶさない" in next(turn["prompt"] for turn in turns(client, run) if turn["node_id"] == "evaluator")
+        client.post(f"/api/workflows/{run}/cancel")
         assert client.get(f"/api/workflows/{start(client, 'plan-code-review', rubric_path='')}").json()["config"]["rubric_path"] is None
 
 
@@ -461,8 +475,8 @@ class Tester(Worker):
 
 
 def try_out(client: TestClient, **values) -> dict:
-    """A run whose work is already there: the reviewer's model "implements" by text only."""
-    run = start(client, "plan-code-review", coder={"provider": "review", "model": "m1"}, verifier={"provider": "tester", "model": "m1"},
+    """A run whose work is done without a question."""
+    run = start(client, "plan-code-review", coder={"provider": "editor", "model": "m1"}, verifier={"provider": "tester", "model": "m1"},
                 auto_approve=["plan_gate", "finish_gate"], **values)
     return status(client, run, "waiting_approval", "complete", "failed")
 
@@ -471,7 +485,6 @@ def test_trying_out_runs_commands_but_never_edits(make):
     with TestClient(make(agents={"tester": Tester()})) as client:
         login(client)
         root = client.app.state.settings.omni_projects_dir / "app"
-        (root / "a.txt").write_text("changed\n")
         done = try_out(client, approval_mode="auto")
         trial = done["state"]["trial"]
         assert trial["verdict"] == "pass" and trial["commands"] == ["npm test -- --a", "npm test -- --b"], trial

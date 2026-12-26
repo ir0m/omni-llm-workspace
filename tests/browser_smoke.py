@@ -282,6 +282,8 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
 
     # Graph: plan -> gate -> implement -> review -> gate, watched and decided in one tab
     tab("hello.txt を作って").click()
+    (project / "hello.txt").unlink()  # left by the chat: the graph makes it again, as its own work
+    (project / "mine.txt").write_text("not the graph's\n")
     shown(page, "app の表示").get_by_role("button", name="グラフ").click()
     page.get_by_role("radio", name="計画 → 実装 → レビュー", exact=False).click()
     shown(page, "頼むこと").fill("README を整理する")
@@ -291,6 +293,8 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     shown(page, "実地確認するモデル").select_option("opencode_free::opencode/alpha-free")
     page.get_by_text("くわしい設定").filter(visible=True).click()
     expect(shown(page, "レビュー基準のファイル")).to_be_visible()
+    expect(page.get_by_role("checkbox", name="作業コピーで進める", exact=False).filter(visible=True)).not_to_be_checked()
+    expect(page.get_by_role("checkbox", name="完了したら変更をコミット", exact=False).filter(visible=True)).to_be_checked()
     levels = page.get_by_role("radiogroup", name="エージェントの操作").filter(visible=True)
     expect(levels.get_by_role("radio", name="編集は自動")).to_be_checked()
     page.screenshot(path=str(artifacts / "graph-new.png"), full_page=True)
@@ -393,6 +397,13 @@ def work_steps(page, base: str, artifacts: Path, project: Path) -> None:
     final.get_by_role("button", name="承認して続ける").click()
     expect(page.get_by_role("status").filter(has_text="完了", visible=True)).to_be_visible(timeout=10000)
     assert notified(page, 1) == ["グラフが完了しました"]
+    committed = page.get_by_role("region", name="コミットの結果").filter(visible=True)
+    expect(committed).to_contain_text("README を整理する")
+    names = subprocess.run(["git", "-C", str(project), "show", "--name-only", "--format="], check=True, capture_output=True, text=True).stdout.split()
+    assert names == [".deleted-sessions", "hello.txt"], names  # the stand-in keeps a log there; mine.txt is not the graph's
+    expect(committed).to_contain_text("2 ファイル")
+    committed.scroll_into_view_if_needed()
+    page.screenshot(path=str(artifacts / "graph-commit.png"))
     hide(page, False)
     page.keyboard.press("Alt+w")
     expect(tab("グラフ")).to_have_count(0)

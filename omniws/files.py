@@ -751,6 +751,26 @@ class ProjectFiles:
         for p in staged_paths:
             if not self.allowed(parts_of(p)):
                 raise FileError(403, f"秘密情報または対象外のファイルがステージされています: {p}")
+        self._git_raw(*self._author(), "commit", "-m", subject, ok_codes=(0,))
+        head = self._git_raw("rev-parse", "--short", "HEAD", ok_codes=(0,)).decode().strip()
+        return {"ok": True, "short": head, "subject": subject, "files": len(staged_paths)}
+
+    def git_commit_paths(self, message: str, paths: list[str]) -> str:
+        """Commits these files as they are now; anything else that is staged stays staged. Returns the short hash."""
+        self._ensure_own_repo()
+        with tempfile.TemporaryDirectory(prefix="omni-commit-") as folder:
+            wanted, present = Path(folder) / "paths", Path(folder) / "present"
+            wanted.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in paths))
+            # New files have to be known to Git first; deleted ones are already
+            here = [path for path in paths if os.path.lexists(self.root / path)]
+            present.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in here))
+            if here:
+                self._git_raw("add", f"--pathspec-from-file={present}", "--pathspec-file-nul", ok_codes=(0,), timeout=60)
+            self._git_raw(*self._author(), "commit", "--only", "-m", message, f"--pathspec-from-file={wanted}", "--pathspec-file-nul",
+                          ok_codes=(0,), timeout=60)
+        return self._git_raw("rev-parse", "--short", "HEAD", ok_codes=(0,)).decode().strip()
+
+    def _author(self) -> list[str]:
         # Check whether repo has local user.name/email; fall back cleanly if unset
         name_ok = bool(self._git_raw("config", "--local", "user.name", ok_codes=(0, 1)).strip())
         email_ok = bool(self._git_raw("config", "--local", "user.email", ok_codes=(0, 1)).strip())
@@ -759,9 +779,7 @@ class ProjectFiles:
             extra += ["-c", "user.name=OmniLLMWorkspace"]
         if not email_ok:
             extra += ["-c", "user.email=local@omni.invalid"]
-        self._git_raw(*extra, "commit", "-m", subject, ok_codes=(0,))
-        head = self._git_raw("rev-parse", "--short", "HEAD", ok_codes=(0,)).decode().strip()
-        return {"ok": True, "short": head, "subject": subject, "files": len(staged_paths)}
+        return extra
 
     def git_restore(self, path: str) -> dict:
         self._ensure_own_repo()

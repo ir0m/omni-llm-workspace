@@ -26,7 +26,7 @@ from omniws.engine.graph import (
 )
 from omniws.engine.harness import RunBudget, VerifyContract, VerifyResult
 from omniws.engine.loop import TurnOutcome
-from omniws.engine.presets import CRITERIA, PRESET_CATALOG, ModelTarget, build_preset_graph, merge_reviews, parse_evaluator_verdict, parse_trial, verdict_text
+from omniws.engine.presets import CRITERIA, PRESET_CATALOG, ModelTarget, build_preset_graph, commit_message, merge_reviews, parse_evaluator_verdict, parse_trial, verdict_text
 from omniws.main import create_app
 from omniws.models import WorkflowRun
 from omniws.workflows import AppWorkflowRuntime, SqlCheckpointStore
@@ -154,6 +154,7 @@ class _FakeRuntime:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.worktrees_created: list[str] = []
+        self.commits: list[tuple[str, str, str]] = []
         self.active_parallel = 0
         self.peak_parallel = 0
         self.eval_round = 0
@@ -209,7 +210,15 @@ class _FakeRuntime:
     def state_hash(self, project: str) -> str:
         return f"s-{len(self.calls)}"
 
-    async def git_diff_summary(self, project: str, *, max_chars: int = 8000) -> dict[str, Any]:
+    async def baseline(self, project: str, workflow_id: str) -> dict[str, str]:
+        return {"base": f"before-{project}"}
+
+    async def commit(self, project: str, base: str, message: str) -> dict[str, Any]:
+        self.commits.append((project, base, message))
+        return {"commit": "abc1234", "subject": message.splitlines()[0], "files": 1, "skipped": [], "already": 0}
+
+    async def git_diff_summary(self, project: str, *, max_chars: int = 8000, base: str | None = None) -> dict[str, Any]:
+        assert base == f"before-{project}"
         files = ["shared.py", f"{project}.py"]
         return {"status": "\n".join(f" M {f}" for f in files), "files": files, "diff": "+pass\n"}
 
@@ -271,6 +280,7 @@ def test_plan_code_review_cross_model_revision_and_gates():
     # 4. Human approves final gate -> complete.
     s4 = asyncio.run(runner.run(spec, "wf-pcr", resume_input={"decision": "approve", "comment": ""}))
     assert s4.status == "complete"
+    assert runtime.commits == []  # a run from before graphs committed
     assert s4.usage["inputTokens"] > 0
 
 
@@ -304,7 +314,7 @@ def test_reviews_by_viewpoint_run_together_within_the_limit_and_use_the_project_
     assert done.status == "complete" and [call["part"] for call in calls] == ["正しさ", "安全性", "テスト"] and runtime.peak_parallel == 2
     assert [item["id"] for item in done.state["evaluation"]["criteria"]] == ["goal", "correct", "rubric", "safe", "tests"]
     assert "app:docs/REVIEW.md" in calls[0]["prompt"] and "app:docs/REVIEW.md" not in calls[1]["prompt"]  # the source, not the copy
-    assert done.steps[-2].usage["inputTokens"] == 15
+    assert next(step for step in done.steps if step.node_id == "evaluator").usage["inputTokens"] == 15
 
     runtime = _Reviewers()
     runtime.texts = {}
@@ -485,6 +495,53 @@ def test_parallel_fanout_respects_concurrency_limit_and_detects_overlaps():
     assert done.status == "complete"
 
 
+def _fan(runtime, **config):
+    store = MemoryCheckpointStore()
+    spec = build_preset_graph("parallel-fanout", runtime)
+    store.save(WorkflowSnapshot(id="f", kind="parallel-fanout", title="三つの作業", project="app", current_node=spec.entry, state={"project": "app"},
+                                config={"project": "app", "title": "三つの作業", "tasks": ["A", "B", "C"], "coder": {"provider": "fake", "model": "m1"},
+                                        "max_parallel": 3, "auto_commit": True, "auto_approve": ["finish_gate"], **config}))
+    return asyncio.run(StateGraphRunner(store).run(spec, "f"))
+
+
+def test_jobs_in_one_folder_run_one_by_one_and_make_one_commit():
+    runtime = _FakeRuntime()
+    done = _fan(runtime, use_worktree=False)
+    assert done.status == "complete" and runtime.peak_parallel == 1 and runtime.worktrees_created == []
+    assert done.state["overlapping_files"] == {}  # one after another they can't collide
+    assert runtime.commits == [("app", "before-app", "三つの作業\n\n- A\n- B\n- C")]
+
+
+def test_jobs_in_copies_are_committed_there():
+    runtime = _FakeRuntime()
+    runtime.git_diff_summary = lambda project, **_: _own_file(project)
+    done = _fan(runtime, use_worktree=True)
+    assert done.status == "complete"
+    assert sorted(runtime.commits) == [(f"app-wt-{n}", f"before-app-wt-{n}", task) for n, task in enumerate("ABC", 1)]
+
+
+async def _own_file(project: str) -> dict[str, Any]:
+    return {"status": f"A {project}.py", "files": [f"{project}.py"], "diff": ""}
+
+
+def test_a_failed_job_stops_the_ones_after_it_in_the_same_folder():
+    class Failing(_FakeRuntime):
+        async def run_turn(self, **values) -> TurnOutcome:
+            turn = await super().run_turn(**values)
+            return replace(turn, status="error", error={"code": "x", "message": "x"}) if values["prompt"].startswith("B") else turn
+
+    runtime = Failing()
+    waiting = _fan(runtime, use_worktree=False)
+    assert waiting.status == "waiting_approval" and "2件の作業が失敗" in waiting.pending_gate["prompt"]
+    assert [call["prompt"][0] for call in runtime.calls] == ["A", "B"] and runtime.commits == []
+
+
+def test_the_commit_message_comes_from_the_reply():
+    assert commit_message("できました\n```commit\nAdd x\n\n- why\n```\n") == "Add x\n\n- why"
+    assert commit_message("```commit\nOld\n```\n```commit\nNew\n```") == "New"
+    assert commit_message("```\nno\n```") == commit_message("```commit\n```") == ""
+
+
 # --- HTTP API + SQLite + Inbox + Restart durability tests ------------------------------------------------
 
 
@@ -606,8 +663,9 @@ def test_catalog_graph_matches_the_graph_that_runs():
             ("verifier", {"trial": {"verdict": "revise"}, "trial_round": 1}),
             ("evaluator", {"evaluation": {"verdict": "revise"}, "review_round": 1}),
             ("evaluator", {"evaluation": {"verdict": "pass"}, "review_round": 1}),
-            ("finish_gate", {"finish_decision": "revise"}),
+            ("finish_gate", {"finish_decision": "revise"}), ("finish_gate", {"finish_decision": "approve"}),
         ],
+        "parallel-fanout": [("finish_gate", {"finish_decision": "approve"})],
     }
     for preset in PRESET_CATALOG:
         spec = build_preset_graph(preset["kind"], _FakeRuntime())
@@ -665,6 +723,8 @@ def test_a_parallel_run_is_named_after_its_tasks(tmp_path):
             made = client.post("/api/workflows", json={"kind": "parallel-fanout", "project": "app", "tasks": tasks,
                                                        "coder": {"provider": "fake", "model": "fake-model"}})
             assert made.status_code < 300, made.text
+            _wait_workflow(client, made.json()["id"], {"waiting_approval", "complete", "failed"})
+            client.post(f"/api/workflows/{made.json()['id']}/cancel")  # the next one works in the same folder
             return made.json()["title"]
 
         assert title(["画面を直す\n詳細", "試験を足す", "説明を書く"]) == "画面を直す（ほか 2 件）"

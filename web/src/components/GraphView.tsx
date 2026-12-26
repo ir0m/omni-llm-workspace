@@ -1,9 +1,9 @@
 /** Workflows of a project: start one, watch it as a graph, decide at its gates, and take over its results. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Check, ChevronDown, FolderGit2, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, FolderGit2, GitCommitHorizontal, GitMerge, MessageSquare, Play, Plus, RotateCcw, ShieldAlert, ShieldCheck, Square, Trash2, X } from 'lucide-react'
 import {
   api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type Trial, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
-  type Restored, type WorkflowRun, type WorkflowStep, type WorkflowTurn, type Worktree, type WorktreeResult,
+  type Restored, type WorkflowRun, type WorkflowStep, type WorkflowTurn, type WorkflowCommit, type Worktree, type WorktreeResult,
 } from '../api'
 import type { Shell } from '../shell'
 import { askToNotify } from '../notify'
@@ -173,7 +173,8 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const [parts, setParts] = useState(false)
   const [picked, setPicked] = useState<WorkflowPermissions | null>(null)
   const permissions = picked ?? startPermissions(shell.config)
-  const [copy, setCopy] = useState<boolean | null>(null)
+  const [copy, setCopy] = useState(false)
+  const [commit, setCommit] = useState(true)
   const [canCopy, setCanCopy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -206,7 +207,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   const canTry = !!preset?.supports_evaluator && !!shell.config?.allow_shell
   const verifierChoice = !canTry || verifier === '' ? undefined
     : coders.find((item) => item.key === verifier) ?? (automatic ? coderChoice : undefined) ?? coders.find((item) => item.executor.id !== coderChoice?.executor.id) ?? coderChoice
-  const useCopy = canCopy && (copy ?? !!preset?.default_worktree)
+  const useCopy = canCopy && copy
   const parallel = !!preset?.supports_tasks
   const reading = kind === 'research'
   const work = tasks.map((task) => task.trim()).filter(Boolean)
@@ -236,7 +237,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
         planner: plannerChoice?.target ?? null,
         evaluator: preset!.supports_evaluator ? reviewerChoice!.target : null, verifier: verifierChoice?.target ?? null,
         rubric_path: preset!.supports_evaluator ? rubric.trim() : null, review_parts: !!preset!.supports_evaluator && parts,
-        verify_command: verify || null, max_attempts: attempts, use_worktree: useCopy,
+        verify_command: verify || null, max_attempts: attempts, use_worktree: useCopy, auto_commit: commit,
         approval_mode: permissions.approval_mode, auto_approve: permissions.auto_approve.filter((id) => gates.some((gate) => gate.id === id)), allow_rules: permissions.allow_rules,
       }))
     } catch (caught) {
@@ -301,8 +302,10 @@ function NewRun({ project, presets, width, shell, onStarted }: {
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer text-muted">くわしい設定</summary>
       <div className="mt-2 space-y-2 pl-1">
+        <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={commit} onChange={(event) => setCommit(event.target.checked)} />
+          <span>完了したら変更をコミット<span className="block text-xs text-muted">グラフが変えたファイルだけが対象です。始める前から変更のあったファイルは含めません。</span></span></label>
         <label className={`flex items-start gap-2 ${canCopy ? '' : 'opacity-60'}`}><input type="checkbox" className="mt-1" disabled={!canCopy} checked={useCopy} onChange={(event) => setCopy(event.target.checked)} />
-          <span>作業コピーで進める<span className="block text-xs text-muted">{canCopy ? 'コミットしていない変更はコピーに入りません。' : 'Git の最初のコミットと、フォルダ作成の許可が必要です。元のフォルダで直接進めます。'}</span></span></label>
+          <span>作業コピーで進める<span className="block text-xs text-muted">{canCopy ? `別のフォルダとブランチを作って進めます。${parallel ? '作業は同時に進みます。' : ''}コミットしていない変更はコピーに入りません。` : 'Git の最初のコミットと、フォルダ作成の許可が必要です。'}</span></span></label>
         <label className="flex items-center gap-2">やり直しの上限
           <input type="number" min={1} max={20} value={attempts} onChange={(event) => setAttempts(Math.max(1, Math.min(20, Number(event.target.value) || 1)))} className="w-16 rounded-lg border border-border bg-bg px-2 py-1 text-center" />回</label>
         {preset?.supports_evaluator && <>
@@ -314,7 +317,6 @@ function NewRun({ project, presets, width, shell, onStarted }: {
       </div>
     </details>
     </>}
-    {parallel && !useCopy && work.length > 1 && <p className="mt-2 text-xs text-warn">作業コピーを使わないと、同じフォルダを同時に変更します。</p>}
     {(error || blocked) && <p role="alert" className="mt-3 text-sm text-danger">{error ?? blocked}</p>}
     <button type="submit" disabled={!ready || busy} className="mt-5 flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-accent-fg disabled:opacity-40">
       <Play className="size-4" aria-hidden />{busy ? '開始しています…' : '始める'}</button>
@@ -418,6 +420,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
   const node: GraphNode | undefined = preset?.graph.nodes.find((item) => item.id === (picked ?? (current && current.role !== 'human' ? current.id : lastWork)))
   const recorded = node && entries?.some((item) => item.type === 'turn' && item.node_id === node.id)
   const steps = node ? run.steps.filter((step) => step.node_id === node.id) : []
+  const commits = Array.isArray(run.state.commits) ? run.state.commits as WorkflowCommit[] : []
   const results = Array.isArray(run.state.fanout_results) ? run.state.fanout_results as { project?: string }[] : []
   const copies = [run.state.work_project, ...results.map((item) => item.project)].filter((name): name is string => typeof name === 'string' && name !== run.project)
   const goal = typeof run.config.goal === 'string' ? run.config.goal : ''
@@ -494,6 +497,13 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
       <p className="min-w-0 flex-1 basis-64 break-words">{item.undone ? `「${item.label}」の前に戻した操作を取り消しました。` : `作業コピーを「${item.label}」の前の状態に戻しました。`}
         {item.stale && <span className="block text-xs text-muted">これまでの確認結果は、今の内容と合いません。</span>}<span className="block break-all text-xs text-muted">{name}</span></p>
       <button disabled={busy} onClick={() => restore(name, item.id, item.label)} className="shrink-0 rounded-lg border border-border bg-bg px-2.5 py-1.5 text-xs hover:bg-raised disabled:opacity-50">{item.undone ? 'もう一度戻す' : '取り消す'}</button></div>)}
+
+    {commits.length > 0 && <section aria-label="コミットの結果" className="mt-4 rounded-xl border border-border px-3 py-2 text-sm">
+      <ul className="space-y-1.5">{commits.map((item) => <li key={item.project}>
+        {item.commit ? <p className="flex items-start gap-2"><GitCommitHorizontal className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden /><span className="min-w-0 flex-1 break-words">{item.subject}<span className="block break-all text-xs text-muted">{item.commit} · {item.files} ファイル{item.project !== run.project && ` · ${item.project}`}</span></span></p>
+          : <p className={item.error ? 'text-warn' : 'text-muted'}>{item.error ? `コミットしませんでした: ${item.error}` : item.already ? 'AI がコミット済みです。' : 'コミットする変更はありませんでした。'}</p>}
+        {!!item.skipped?.length && <p className="break-all text-xs text-warn">始める前から変更があったため、または対象外のため、含めていません: {item.skipped.join('、')}</p>}</li>)}</ul>
+    </section>}
 
     {copies.length > 0 && !working(run) && <Copies key={restored.map(([, item]) => item.id).join()} project={run.project} only={copies} notes={notes} shell={shell} tabId={tabId} visible={visible} />}
     {!copies.length && !working(run) && gate?.node_id !== 'plan_gate' && run.steps.some((item) => item.node_id === 'coder' || item.node_id === 'coder_verify' || item.node_id === 'fanout')
