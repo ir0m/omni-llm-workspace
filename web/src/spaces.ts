@@ -6,7 +6,7 @@
  * A layout says which tabs of a space are on the screen: one tab, or a tree of splits.
  * `normalize` keeps every state usable: at least one space, one tab in each, and no pane without its tab.
  */
-export type TabKind = 'start' | 'chat' | 'graph' | 'file' | 'git' | 'terminal' | 'commands'
+export type TabKind = 'start' | 'chat' | 'graph' | 'mission' | 'file' | 'git' | 'terminal' | 'commands'
 /** Where a tab is. `ref` is the conversation, the file path or the graph run. */
 export type Place = { kind: TabKind; project: string | null; ref: string | null }
 /** `name` is the one the user gave the tab; without it the tab is named after what it shows. */
@@ -22,7 +22,7 @@ export type Rect = { x: number; y: number; w: number; h: number }
 
 export const MAX_PANES = 4
 export const COLORS = ['indigo', 'sky', 'emerald', 'amber', 'rose', 'violet'] as const
-const KINDS: TabKind[] = ['start', 'chat', 'graph', 'file', 'git', 'terminal', 'commands']
+const KINDS: TabKind[] = ['start', 'chat', 'graph', 'mission', 'file', 'git', 'terminal', 'commands']
 
 export const START: Place = { kind: 'start', project: null, ref: null }
 
@@ -42,6 +42,7 @@ export const samePlace = (a: Place, b: Place) => a.kind === b.kind && a.project 
 // --- Addresses ---------------------------------------------------------------------------------------------------
 
 export function toHash({ kind, project, ref }: Place): string {
+  if (kind === 'mission') return ref ? `#/mission/${encodeURIComponent(ref)}` : '#/mission'
   if (kind === 'chat' && ref) return `#/c/${ref}`
   if (project === null) return kind === 'chat' ? '#/chat' : '#/'
   const base = `#/p/${encodeURIComponent(project)}`
@@ -53,6 +54,11 @@ export function toHash({ kind, project, ref }: Place): string {
 export function fromHash(hash: string): Place | null {
   if (['', '#', '#/', '#/ai', '#/docs'].includes(hash)) return START
   if (hash === '#/chat') return { kind: 'chat', project: null, ref: null }
+  if (hash === '#/mission') return { kind: 'mission', project: null, ref: null }
+  const mission = hash.match(/^#\/mission\/([^/]+)$/)
+  if (mission) {
+    try { return { kind: 'mission', project: null, ref: decodeURIComponent(mission[1]) } } catch { return null }
+  }
   const chat = hash.match(/^#\/c\/([\w-]+)$/)
   if (chat) return { kind: 'chat', project: null, ref: chat[1] }
   const match = hash.match(/^#\/p\/([^/]+)(?:\/([a-z]+)(?:\/([^/]+))?)?$/)
@@ -69,6 +75,7 @@ export function fromHash(hash: string): Place | null {
 /** Whether a tab already shows what is asked for, so it is shown instead of opening a second one. */
 export function shows(tab: Tab, place: Place): boolean {
   if (tab.kind !== place.kind) return false
+  if (place.kind === 'mission') return true
   if (place.kind === 'chat') return place.ref !== null && tab.ref === place.ref
   if (place.kind === 'start') return false
   if (tab.project !== place.project) return false

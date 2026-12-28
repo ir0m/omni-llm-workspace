@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useBackClose } from '../backClose'
 import { ChevronDown, Download, Folder, FolderOpen, FolderPlus, X } from 'lucide-react'
-import { api, ApiError, type ProjectList } from '../api'
+import { api, ApiError, type ProjectList, type TemplateOrg } from '../api'
 
 function GitState({ git }: { git: ProjectList['projects'][number]['git'] }) {
   if (!git) return <span className="text-muted">gitなし</span>
@@ -125,6 +125,12 @@ export function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
   onDone: (name: string) => void
 }) {
   const [name, setName] = useState('')
+  const [catalog, setCatalog] = useState<TemplateOrg[]>([])
+  const [orgId, setOrgId] = useState('')
+  const [templateId, setTemplateId] = useState('')
+  const [themeId, setThemeId] = useState('')
+  const org = catalog.find((item) => item.id === orgId) ?? catalog[0]
+  const template = org?.templates.find((item) => item.id === templateId)
   const [url, setUrl] = useState('')
   const [gitInit, setGitInit] = useState(true)
   const [readme, setReadme] = useState(false)
@@ -132,13 +138,20 @@ export function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (kind !== 'create') return
+    api.templates().then(setCatalog).catch(() => setError('テンプレート一覧を読み込めません。空のプロジェクトは作成できます。'))
+  }, [kind])
+
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     setBusy(true)
     setError(null)
     try {
       const result = kind === 'create'
-        ? await api.createProject({ name, git_init: gitInit, readme, gitignore })
+        ? await api.createProject({ name, git_init: gitInit, readme, gitignore, choice: template ? {
+          org: org.id, template: template.id, version: template.version, theme: themeId || template.theme,
+        } : undefined })
         : await api.cloneProject({ url, name: name.trim() || undefined })
       onDone(result.name)
     } catch (caught) {
@@ -148,12 +161,12 @@ export function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
     }
   }
 
-  const field = 'mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 outline-none focus:border-accent'
+  const field = 'ir-field mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 outline-none focus:border-accent'
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={kind === 'create' ? '新しいプロジェクト' : 'git clone'}
       className="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <form onSubmit={submit} onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault() }} className="w-full max-w-sm rounded-2xl border border-border bg-bg p-5">
+        onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault() }} className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-bg p-5">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold">{kind === 'create' ? '新しいプロジェクト' : 'git clone'}</h2>
           <button type="button" onClick={onClose} className="rounded p-1 text-muted" aria-label="閉じる"><X className="size-4" aria-hidden /></button>
@@ -172,16 +185,33 @@ export function ProjectDialog({ kind, root, maxDepth, onClose, onDone }: {
         <p className="mt-1 text-xs text-muted">{maxDepth}階層まで</p>
         {kind === 'create' && (
           <div className="mt-3 space-y-1.5 text-sm">
+            {org && <div className="mb-4 space-y-2">
+              <label className="block">組織<select className={field} value={org.id}
+                onChange={(e) => { setOrgId(e.target.value); setTemplateId(''); setThemeId('') }}>
+                {catalog.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </select></label>
+              <label className="block">テンプレート<select className={field} value={templateId}
+                onChange={(e) => { setTemplateId(e.target.value); setThemeId('') }}>
+                <option value="">空のプロジェクト</option>
+                {org.templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select></label>
+              {template && <p className="text-xs text-muted">{template.description} · {template.version}</p>}
+              {template?.base === 'web' && <label className="block">テーマ<select className={field}
+                value={themeId || template.theme} onChange={(e) => setThemeId(e.target.value)}>
+                {org.themes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select></label>}
+            </div>}
             <label className="flex items-center gap-2"><input type="checkbox" checked={gitInit} onChange={(event) => setGitInit(event.target.checked)} /> git init する</label>
+            {template ? <p className="text-xs text-muted">README と開発ルールを含みます。コマンドは実行しません。</p> : <>
             <label className="flex items-center gap-2"><input type="checkbox" checked={readme} onChange={(event) => setReadme(event.target.checked)} /> README.md を作る</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={gitignore} onChange={(event) => setGitignore(event.target.checked)} /> .gitignore を作る</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={gitignore} onChange={(event) => setGitignore(event.target.checked)} /> .gitignore を作る</label></>}
           </div>
         )}
         <p className="mt-3 truncate text-xs text-muted">{root}/{kind === 'create' ? name || '…' : name || '（リポジトリ名）'}</p>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={onClose} className="rounded-lg px-3 py-2 text-sm text-muted">やめる</button>
-          <button type="submit" disabled={busy || (kind === 'create' ? !name.trim() : !url.trim())} className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg disabled:opacity-50">
+          <button type="submit" disabled={busy || (kind === 'create' ? !name.trim() : !url.trim())} className="ir-action">
             {busy ? (kind === 'clone' ? 'clone 中…' : '作成中…') : kind === 'create' ? '作成' : 'clone'}
           </button>
         </div>

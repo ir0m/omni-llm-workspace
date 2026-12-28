@@ -16,10 +16,12 @@ from starlette.concurrency import run_in_threadpool
 from .. import app_settings, checkpoints, project_context, projects, routing
 from ..agents import policy
 from ..agents.base import Decision
+from ..db import now_ms
 from ..engine.harness import VERIFY_CONTRACTS_KEY
 from ..engine.presets import PRESET_CATALOG
 from ..engine.router import can_check
-from . import worktrees
+from ..models import Conversation
+from . import conversations, worktrees
 
 HEARTBEAT_SECONDS = 15
 router = APIRouter(prefix="/api/workflows")
@@ -110,6 +112,13 @@ class RestoreBody(BaseModel):
 class GateDecisionBody(BaseModel):
     decision: Literal["approve", "revise", "reject"]
     comment: str = Field(default="", max_length=8000)
+
+
+class SubagentHandoffBody(BaseModel):
+    role: Literal["implementer", "verifier", "reviewer"] = "implementer"
+    node_id: str | None = Field(default=None, max_length=80)
+    message: str = Field(default="", max_length=100_000)
+    target: ModelTargetBody | None = None
 
 
 @router.get("/presets")
@@ -360,6 +369,75 @@ async def restore_copy(workflow_id: str, body: RestoreBody, request: Request):
         finally:
             workflows.restoring.discard(workflow_id)
     return changed.to_dict(include_steps=True)
+
+
+@router.post("/{workflow_id}/subagent", status_code=201)
+async def open_subagent(workflow_id: str, body: SubagentHandoffBody, request: Request):
+    """Create an interactive subagent conversation pre-seeded with this workflow's context and working copy."""
+    state = request.app.state
+    snap = await run_in_threadpool(state.workflows.get, workflow_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="workflow_not_found")
+    work_project = snap.state.get("work_project")
+    target_project = (
+        work_project if isinstance(work_project, str) and projects.exists(state.settings.omni_projects_dir, work_project)
+        else snap.project
+    )
+    mode = "code" if body.role in ("implementer", "verifier") else "chat"
+    role_title = {"implementer": "サブエージェント", "verifier": "独立検証", "reviewer": "レビュー"}[body.role]
+    chosen = (
+        body.target.model_dump() if body.target
+        else (snap.config.get("evaluator") if body.role == "reviewer" else snap.config.get("verifier") if body.role == "verifier" else snap.config.get("coder"))
+        or snap.config.get("coder")
+    )
+    last_step = next((s for s in reversed(snap.steps) if not body.node_id or s.node_id == body.node_id), None)
+    goal = str(snap.config.get("goal") or snap.title)
+    verify_cmd = snap.config.get("verify_command")
+    context_lines = [
+        f"# グラフ「{snap.title}」からの引き継ぎ（{role_title}）",
+        f"- 対象フォルダ: `{target_project}`",
+        f"- グラフ状態: {snap.status}（現在ノード: {snap.current_node or '完了'}）",
+        f"- 元の目的:\n{goal}",
+    ]
+    if verify_cmd:
+        context_lines.append(f"- 検証コマンド: `{verify_cmd}`")
+    if last_step and last_step.summary:
+        context_lines.append(f"- 直近ステップ（{last_step.node_id}）の要約:\n{last_step.summary[:3000]}")
+    if body.role == "verifier":
+        context_lines.append("独立した検証担当として、変更内容・テスト・エッジケースを確認し、問題があれば具体的な修正点を示してください。")
+    elif body.role == "reviewer":
+        context_lines.append("読み取り専用で差分・安全性・設計一貫性をレビューし、指摘と改善案を挙げてください。")
+    if body.message.strip():
+        context_lines.append(f"## ユーザーからの指示\n{body.message.strip()}")
+    seeded = "\n\n".join(context_lines)
+
+    def make_conv() -> str:
+        now = now_ms()
+        conv = Conversation(
+            id=str(uuid.uuid4()),
+            title=f"[{role_title}] {snap.title}"[:200],
+            mode=mode,
+            project=target_project,
+            target=chosen,
+            approval_mode=policy.clamp(snap.config.get("approval_mode"), state.settings) if mode == "code" else None,
+            sort_key=float(now),
+            created_at=now,
+            updated_at=now,
+        )
+        with state.sessions.begin() as session:
+            session.add(conv)
+        return conv.id
+
+    conv_id = await run_in_threadpool(make_conv)
+    started = False
+    if body.message.strip() and chosen and chosen.get("provider") and chosen.get("model"):
+        await conversations._send_message(
+            conv_id,
+            conversations.Send(text=seeded, provider=chosen["provider"], model=chosen["model"], effort=chosen.get("effort")),
+            request,
+        )
+        started = True
+    return {"conversation_id": conv_id, "project": target_project, "prompt": seeded, "started": started}
 
 
 @router.delete("/{workflow_id}")

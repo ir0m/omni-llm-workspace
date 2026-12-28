@@ -1,13 +1,14 @@
 /** Small pieces shared by the shell: a menu at a point of the screen, and how each kind of tab looks. */
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { FolderTree, GitBranch, MessageSquare, Play, Search, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
+import { FolderTree, GitBranch, Layers, MessageSquare, Play, Search, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
 import type { Side, TabKind } from '../spaces'
 
 export const KIND: Record<TabKind, { label: string; icon: LucideIcon }> = {
   start: { label: '新しいタブ', icon: Search },
   chat: { label: 'チャット', icon: MessageSquare },
   graph: { label: 'グラフ', icon: Workflow },
+  mission: { label: 'ミッション', icon: Layers },
   file: { label: 'ファイル', icon: FolderTree },
   git: { label: '変更', icon: GitBranch },
   terminal: { label: '端末', icon: SquareTerminal },

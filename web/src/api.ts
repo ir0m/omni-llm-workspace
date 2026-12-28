@@ -173,6 +173,11 @@ export type Project = {
   modified_at: number
 }
 
+export type TemplateOrg = {
+  id: string; name: string
+  themes: { id: string; name: string }[]
+  templates: { id: string; name: string; theme: string; base: string; version: string; description: string }[]
+}
 export type ProjectList = {
   root: string
   can_create: boolean
@@ -358,6 +363,44 @@ export type WorkflowCheck = {
 }
 export type WorkflowEntry = WorkflowTurn | WorkflowCheck
 export type WorkflowKind = 'verify-fix' | 'plan-code-review' | 'parallel-fanout' | 'research'
+export type MissionRole = 'implementer' | 'verifier' | 'reviewer' | 'researcher'
+export type MissionStatus = 'active' | 'completed' | 'archived'
+export type MissionNote = { id: string; author: string; project: string | null; text: string; created_at: number }
+export type MissionVerifyRecord = {
+  ok: boolean; command: string | null; exit_code: number | null; timed_out: boolean
+  duration?: number; error_excerpt?: string; checked_at: number
+}
+export type MissionConfig = {
+  kind: 'verify-fix' | 'plan-code-review' | 'research'
+  coder?: Target | null
+  planner?: Target | null
+  evaluator?: Target | null
+  verifier?: Target | null
+  use_worktree?: boolean
+  auto_commit?: boolean
+  approval_mode?: ApprovalMode | null
+  auto_approve?: GateId[]
+}
+export type MissionAgent = {
+  id: string; mission_id: string; project: string; role: MissionRole; title: string; instruction: string
+  workflow_id: string | null; workflow_status: string | null; workflow_node: string | null; workflow_error: string | null
+  conversation_id: string | null; conversation_messages: number; active_run: string | null
+  verify_conversation_id: string | null; verify_active_run: string | null
+  pending_approvals: number; last_verify: MissionVerifyRecord | null
+  live_status: 'waiting_approval' | 'running' | 'complete' | 'failed' | 'paused' | 'interrupted' | 'cancelled' | 'active_chat' | 'idle'
+  created_at: number; updated_at: number
+}
+export type Mission = {
+  id: string; title: string; goal: string; contract: string; shared_notes: MissionNote[]; status: MissionStatus
+  config: MissionConfig; agents: MissionAgent[]
+  summary: { total: number; running: number; waiting: number; done: number; failed: number; verified_ok: number; cost_usd: number }
+  created_at: number; updated_at: number
+}
+export type MissionCreateInput = {
+  title: string; goal: string; contract?: string
+  agents: { project: string; role?: MissionRole; title?: string; instruction?: string }[]
+  config?: Partial<MissionConfig>
+}
 export type WorkflowStatus = 'pending' | 'running' | 'waiting_approval' | 'paused' | 'complete' | 'failed' | 'cancelled' | 'interrupted'
 export type GraphNode = { id: string; label: string; role: 'ai' | 'human' | 'system'; description: string; loop: boolean }
 export type GraphEdge = { from: string; to: string; label: string }
@@ -615,7 +658,8 @@ export const api = {
     `/api/projects/${projectPath(project)}/pdf?${new URLSearchParams({ path, v: String(version) })}`,
   notes: (project: string, path: string, q: string) => request<NoteIndex>('GET',
     `/api/projects/${projectPath(project)}/notes?${new URLSearchParams({ path, q })}`),
-  createProject: (body: { name: string; git_init: boolean; readme: boolean; gitignore: boolean }) =>
+  templates: () => request<TemplateOrg[]>('GET', '/api/projects/templates'),
+  createProject: (body: { choice?: { org: string; template: string; theme: string; version: string }; name: string; git_init: boolean; readme: boolean; gitignore: boolean }) =>
     request<{ name: string }>('POST', '/api/projects', body),
   cloneProject: (body: { url: string; name?: string }) => request<{ name: string }>('POST', '/api/projects/clone', body),
   uploadProjectFile: async (project: string, file: Blob, name: string, folder = '', overwrite = false): Promise<SavedFile> => {
@@ -693,8 +737,43 @@ export const api = {
     request<{ ok: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/permissions/${requestId}`, { outcome, message: message ?? null }),
   resumeWorkflow: (id: string) => request<WorkflowRun>('POST', `/api/workflows/${encodeURIComponent(id)}/resume`),
   cancelWorkflow: (id: string) => request<{ cancelled: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/cancel`),
+  openWorkflowSubagent: (id: string, body: { role?: 'implementer' | 'verifier' | 'reviewer'; node_id?: string | null; message?: string; target?: Target | null }) =>
+    request<{ conversation_id: string; project: string; prompt: string; started: boolean }>('POST', `/api/workflows/${encodeURIComponent(id)}/subagent`, body),
   deleteWorkflow: (id: string) => request<{ ok: boolean }>('DELETE', `/api/workflows/${encodeURIComponent(id)}`),
   workflowEventsUrl: (id: string) => `/api/workflows/${encodeURIComponent(id)}/events`,
+  missions: () => request<{ missions: Mission[] }>('GET', '/api/missions'),
+  mission: (id: string) => request<Mission>('GET', `/api/missions/${encodeURIComponent(id)}`),
+  createMission: (body: MissionCreateInput) => request<Mission>('POST', '/api/missions', body),
+  updateMission: (id: string, body: Partial<{ title: string; goal: string; contract: string; status: MissionStatus; config: Partial<MissionConfig> }>) =>
+    request<Mission>('PATCH', `/api/missions/${encodeURIComponent(id)}`, body),
+  deleteMission: (id: string) => request<{ ok: boolean }>('DELETE', `/api/missions/${encodeURIComponent(id)}`),
+  addMissionAgent: (missionId: string, body: { project: string; role?: MissionRole; title?: string; instruction?: string }) =>
+    request<Mission>('POST', `/api/missions/${encodeURIComponent(missionId)}/agents`, body),
+  updateMissionAgent: (missionId: string, agentId: string, body: Partial<{ role: MissionRole; title: string; instruction: string }>) =>
+    request<Mission>('PATCH', `/api/missions/${encodeURIComponent(missionId)}/agents/${encodeURIComponent(agentId)}`, body),
+  deleteMissionAgent: (missionId: string, agentId: string) =>
+    request<Mission>('DELETE', `/api/missions/${encodeURIComponent(missionId)}/agents/${encodeURIComponent(agentId)}`),
+  missionAgentChat: (missionId: string, agentId: string, body: { message?: string; target?: Target | null; fresh?: boolean }) =>
+    request<{ mission: Mission; agent: MissionAgent; conversation_id: string; active_run: string | null; delivery: string }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/agents/${encodeURIComponent(agentId)}/chat`, body),
+  launchMissionAgent: (missionId: string, agentId: string, body: Record<string, unknown> = {}) =>
+    request<{ mission: Mission; workflow: WorkflowRun }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/agents/${encodeURIComponent(agentId)}/launch`, body),
+  launchAllMissionAgents: (missionId: string) =>
+    request<{ mission: Mission; started: { agent_id: string; project: string; workflow_id: string }[]; skipped: { agent_id: string; project: string; reason: string }[]; errors: { agent_id: string; project: string; error: string }[] }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/launch-all`),
+  verifyMissionAgent: (missionId: string, agentId: string, body: { command?: string | null; timeout?: number; spawn_reviewer?: boolean; reviewer_target?: Target | null; note?: string } = {}) =>
+    request<{ mission: Mission; verify: MissionVerifyRecord; verify_conversation_id: string | null; review_started: boolean }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/agents/${encodeURIComponent(agentId)}/verify`, body),
+  verifyAllMissionAgents: (missionId: string) =>
+    request<{ mission: Mission; results: (MissionVerifyRecord & { agent_id: string; project: string })[] }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/verify-all`),
+  addMissionNote: (missionId: string, body: { text: string; project?: string | null; author?: string; broadcast?: boolean }) =>
+    request<{ mission: Mission; note: MissionNote; broadcasted: { conversation_id: string; status: string }[] }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/notes`, body),
+  cancelAllMission: (missionId: string) =>
+    request<{ mission: Mission; cancelled_workflows: number; cancelled_runs: number }>(
+      'POST', `/api/missions/${encodeURIComponent(missionId)}/cancel-all`),
 }
 
 export const errorText: Record<string, string> = {

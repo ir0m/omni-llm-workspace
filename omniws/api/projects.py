@@ -9,14 +9,22 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from .. import compile as compiler
-from .. import notes, projects, shared_log
+from .. import notes, projects, shared_log, template_catalog
 from ..config import Settings
 from ..files import EDIT_LIMIT, UPLOAD_LIMIT, FileError, ProjectFiles
 
 router = APIRouter(prefix="/api/projects")
 
 
+class TemplateChoice(BaseModel):
+    org: str
+    template: str
+    theme: str
+    version: str
+
+
 class NewProject(BaseModel):
+    choice: TemplateChoice | None = None
     name: str = Field(max_length=200)
     git_init: bool = True
     readme: bool = False
@@ -47,14 +55,29 @@ async def list_projects(request: Request):
             "max_depth": projects.MAX_DEPTH}
 
 
+@router.get("/templates")
+async def list_templates(request: Request):
+    config = settings(request)
+    if not config.omni_allow_project_create:
+        return []
+    try:
+        return await run_in_threadpool(template_catalog.summary, config.omni_projects_dir)
+    except projects.ProjectError as exc:
+        raise failure(exc) from exc
+
+
 @router.post("", status_code=201)
 async def create_project(body: NewProject, request: Request):
     config = settings(request)
     if not config.omni_allow_project_create:
         raise HTTPException(status_code=403, detail={"code": "not_allowed", "message": "OMNI_ALLOW_PROJECT_CREATE"})
     try:
-        path = await run_in_threadpool(projects.create_project, config.omni_projects_dir, body.name, body.git_init,
-                                       body.readme, body.gitignore)
+        if body.choice:
+            await run_in_threadpool(template_catalog.create, config.omni_projects_dir, body.name,
+                                    body.git_init, body.choice.model_dump())
+        else:
+            await run_in_threadpool(projects.create_project, config.omni_projects_dir, body.name, body.git_init,
+                                    body.readme, body.gitignore)
     except projects.ProjectError as exc:
         raise failure(exc) from exc
     return {"name": projects.check_name(body.name)}

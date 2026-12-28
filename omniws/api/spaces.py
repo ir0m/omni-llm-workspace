@@ -20,7 +20,7 @@ class TabBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=64)
-    kind: Literal["start", "chat", "graph", "file", "git", "terminal", "commands"]
+    kind: Literal["start", "chat", "graph", "mission", "file", "git", "terminal", "commands"]
     project: str | None = Field(default=None, max_length=400)
     # The conversation, file path or graph run the tab shows
     ref: str | None = Field(default=None, max_length=4096)

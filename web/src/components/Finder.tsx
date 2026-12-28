@@ -3,7 +3,7 @@
  * and searches all of it, like a browser's address bar. A new tab shows it as a page, ⌘K as an overlay.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronDown, ChevronRight, Copy, Download, Eye, File, Folder, FolderPlus, MessageSquare, MessageSquarePlus, RefreshCw, Search, Settings, X } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, Copy, Download, Eye, File, Folder, FolderPlus, Layers, MessageSquare, MessageSquarePlus, RefreshCw, Search, Settings, X } from 'lucide-react'
 import { api, type Conversation, type Project } from '../api'
 import type { How, Shell } from '../shell'
 import { START, type Place, type Tab } from '../spaces'
@@ -78,6 +78,7 @@ export default function Finder({ shell, project, onOpen, overlay, autoFocus = fa
     for (const item of chats) out.push({ key: `c:${item.id}`, group: 'チャット', label: item.title || '無題', detail: item.project ? shortName(item.project) : undefined,
       icon: <MessageSquare className={icon} />, run: (how) => onOpen(chatPlace(item), how) })
     if (found('新しいチャット プロジェクトなし')) out.push({ key: 'a:chat', group: '操作', label: 'プロジェクトなしで新しいチャット', icon: <MessageSquarePlus className={icon} />, run: (how) => onOpen({ kind: 'chat', project: null, ref: null }, how) })
+    if (found('ミッション 複数プロジェクト サブエージェント mission')) out.push({ key: 'a:mission', group: '操作', label: 'ミッション（複数プロジェクト横断・サブエージェント）', icon: <Layers className={icon} />, run: (how) => onOpen({ kind: 'mission', project: null, ref: null }, how) })
     if (overlay && found('すべてのプロジェクト 一覧')) out.push({ key: 'a:all', group: '操作', label: 'すべてのプロジェクト', icon: <Search className={icon} />, run: (how) => onOpen(START, how) })
     if (shell.projects?.can_create && found('新しいプロジェクトを作る')) out.push({ key: 'a:create', group: '操作', label: '新しいプロジェクトを作る', icon: <FolderPlus className={icon} />, run: () => setDialog('create') })
     if (shell.projects?.can_clone && found('git clone')) out.push({ key: 'a:clone', group: '操作', label: 'git clone で取り込む', icon: <Download className={icon} />, run: () => setDialog('clone') })
@@ -90,7 +91,7 @@ export default function Finder({ shell, project, onOpen, overlay, autoFocus = fa
   const selected = Math.min(active, hits.length - 1)
   useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [selected])
 
-  const field = <label className="flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3.5 focus-within:border-accent">
+  const field = <label className="omni-finder-field flex items-center gap-2.5 rounded-xl border border-border bg-surface px-3.5 focus-within:border-accent">
     <Search className="size-4.5 shrink-0 text-muted" aria-hidden />
     <input ref={input} value={query} onChange={(event) => setQuery(event.target.value)} role="combobox" aria-expanded={hits.length > 0} aria-controls="finder-results"
       aria-label={project && !overlay ? `${project} の中を検索` : 'プロジェクト・チャットを検索'} autoComplete="off" spellCheck={false}

@@ -13,6 +13,7 @@ import { below, dropSide, HALF, KIND, Menu, MenuItem, MenuLine, projectKinds, sh
 const DocsView = lazy(() => import('./DocsView'))
 const GitPanel = lazy(() => import('./GitPanel'))
 const GraphView = lazy(() => import('./GraphView'))
+const MissionView = lazy(() => import('./MissionView'))
 const ScriptsPanel = lazy(() => import('./ScriptsPanel'))
 const TerminalPanel = lazy(() => import('./TerminalPanel'))
 
@@ -123,6 +124,8 @@ function View(props: PaneProps & { actions: HTMLElement | null }) {
   const { tab, shell, width, visible, focused, wide } = props
   const project = tab.project
   if (tab.kind === 'start') return <Finder key={project ?? ''} shell={shell} project={project} autoFocus={focused && wide} onOpen={(place, how) => { shell.open(place, how, tab.id) }} />
+  if (tab.kind === 'mission') return <MissionView missionId={tab.ref} width={width} visible={visible} shell={shell} tabId={tab.id}
+    onMission={(id, replace) => props.onPlace({ kind: 'mission', project: null, ref: id }, replace)} />
   if (tab.kind === 'chat') return <ChatView key={tab.ref ?? 'new'} tab={tab} shell={shell} width={width} visible={visible} active={focused && visible} context={props.context} onContextUsed={props.onContextUsed}
     actions={props.actions} onPlace={props.onPlace} />
   if (!project) return null

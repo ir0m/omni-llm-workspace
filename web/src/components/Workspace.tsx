@@ -539,7 +539,9 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
           },
           moveFolder: (id, before) => { apply(spaces.moveFolder(latest.current, id, before), 'replace') },
         }}
-        onSearch={() => { setDrawerOpen(false); setFinderOpen(true) }} onNewTab={newTab} onUndo={canUndo ? undo : null}
+        onSearch={() => { setDrawerOpen(false); setFinderOpen(true) }}
+        onMissions={() => { setDrawerOpen(false); open({ kind: 'mission', project: null, ref: null }, 'tab') }}
+        onNewTab={newTab} onUndo={canUndo ? undo : null}
         onApproval={openApproval} onSpace={(id) => apply(spaces.switchTo(latest.current, id))}
         onAddSpace={() => {
           const used = latest.current.spaces.map((space) => space.color)

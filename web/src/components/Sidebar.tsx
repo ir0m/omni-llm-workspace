@@ -1,6 +1,6 @@
 /** The user's spaces and their tabs (vertical, like Arc): the only place that lists what is open. */
 import { useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, Columns2, CopyPlus, Folder as FolderIcon, FolderOutput, FolderPlus, KeyRound, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plus, Rows2, Search, Settings, ShieldAlert, Square, Trash2, Undo2, X } from 'lucide-react'
+import { PanelsTopLeft, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, Columns2, CopyPlus, Folder as FolderIcon, FolderOutput, FolderPlus, KeyRound, Layers, LogOut, MoreHorizontal, PanelLeftClose, Pencil, Plus, Rows2, Search, Settings, ShieldAlert, Square, Trash2, Undo2, X } from 'lucide-react'
 import type { InboxApproval } from '../api'
 import { COLORS, MAX_PANES, type Folder, type Node, type Side, type Space, type State, type Tab } from '../spaces'
 import { Resizer, SIDEBAR, widthVar } from '../resize'
@@ -62,6 +62,7 @@ type Props = {
   dragged: string | null
   notice: string | null
   onSearch: () => void
+  onMissions: () => void
   onNewTab: () => void
   /** null: nothing to take back */
   onUndo: (() => void) | null
@@ -120,15 +121,22 @@ export default function Sidebar(props: Props) {
 
   return <>
     {!wide && props.open && <div className="fixed inset-0 z-30 bg-black/40" onClick={props.onClose} aria-hidden />}
-    <aside aria-label="スペースとタブ" inert={hidden} style={widthVar('sidebar', props.width)}
-      className={wide ? `relative flex w-[var(--sidebar-w)] shrink-0 flex-col border-r border-border bg-surface ${props.collapsed ? 'hidden' : ''}`
-        : `fixed inset-y-0 left-0 z-40 flex w-[19rem] max-w-[85vw] flex-col border-r border-border bg-surface pt-[env(safe-area-inset-top)] transition-transform ${props.open ? '' : '-translate-x-full'}`}>
-      <div className="flex items-center gap-1.5 p-2.5 pb-1.5">
-        <button onClick={props.onSearch} aria-label="検索・移動" className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-2 text-left text-sm text-muted hover:text-fg">
+    <aside data-irom="omni" aria-label="スペースとタブ" inert={hidden} style={widthVar('sidebar', props.width)}
+      className={wide ? `relative flex w-[var(--sidebar-w)] shrink-0 flex-col border-r border-border bg-surface ${props.collapsed ? 'hidden' : 'ir-rail'}`
+        : `ir-rail fixed inset-y-0 left-0 z-40 flex w-[19rem] max-w-[85vw] flex-col border-r border-border bg-surface pt-[env(safe-area-inset-top)] transition-transform ${props.open ? '' : '-translate-x-full'}`}>
+      <div className="ir-brand"><PanelsTopLeft aria-hidden />Omni</div>
+      <div className="flex items-center gap-2 px-3 pb-2">
+        <button onClick={props.onSearch} aria-label="検索・移動" className="ir-field flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-2 text-left text-sm text-muted hover:text-fg">
           <Search className="size-4 shrink-0" aria-hidden /><span className="flex-1 truncate">検索・移動</span><kbd className="hidden font-sans text-xs md:inline">Ctrl K</kbd>
         </button>
         <button onClick={wide ? props.onCollapse : props.onClose} aria-label={wide ? 'サイドバーを隠す' : 'サイドバーを閉じる'} title={wide ? 'サイドバーを隠す' : undefined}
           className="shrink-0 rounded-lg p-2 text-muted hover:text-fg">{wide ? <PanelLeftClose className="size-4" aria-hidden /> : <X className="size-4" aria-hidden />}</button>
+      </div>
+      <div className="px-3 pb-2">
+        <button onClick={props.onMissions} className="ir-item w-full">
+          <Layers className="size-4 shrink-0 text-accent" aria-hidden />
+          <span className="truncate">ミッション（複数プロジェクト）</span>
+        </button>
       </div>
 
       {props.notice && <p role="status" className="mx-2.5 mb-1.5 rounded-lg border border-border p-2 text-xs text-muted">{props.notice}</p>}
@@ -160,7 +168,7 @@ export default function Sidebar(props: Props) {
           <Square className="size-3.5" aria-hidden />分割をすべて解除</button>
       </section>}
 
-      <nav aria-label="タブ" className="scroll-stable min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <nav aria-label="タブ" className="scroll-stable min-h-0 flex-1 overflow-y-auto px-3 pb-2">
         <ul onDragOver={(event) => { if (event.dataTransfer.types.includes(TAB_DRAG)) event.preventDefault() }}
           onDrop={(event) => { const id = event.dataTransfer.getData(TAB_DRAG); if (id) { event.preventDefault(); actions.move(id, space.id) } }}>
           {folders.map((folder, index) => {
@@ -181,7 +189,7 @@ export default function Sidebar(props: Props) {
         </div>
       </nav>
 
-      <div className="flex items-center gap-1 border-t border-border px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <div className="ir-footer flex items-center gap-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <div role="group" aria-label="スペース" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {state.spaces.map((item, index) => <button key={item.id} draggable onDragStart={(event) => { event.dataTransfer.setData(SPACE_DRAG, item.id); event.dataTransfer.effectAllowed = 'move' }}
             onContextMenu={(event) => { event.preventDefault(); setSpaceMenu({ at: { x: event.clientX, y: event.clientY }, id: item.id }) }} onClick={() => props.onSpace(item.id)} aria-label={`スペース: ${item.name}`} title={item.name} aria-pressed={item.id === space.id}
@@ -284,7 +292,7 @@ function TabRow({ tab, above, next, afterNext, group, mixed, space, state, shown
       actions.move(id, space.id, side === 'before' ? tab.id : next === id ? afterNext : next, folder)
     }}
     onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) }}
-    className={`group relative mb-0.5 flex items-center rounded-lg ${tab.id === focus ? 'bg-bg shadow-sm ring-1 ring-border' : visible ? 'bg-raised' : 'hover:bg-raised/60'}`}>
+    className={`group relative mb-0.5 flex items-center rounded-lg ${tab.id === focus ? 'bg-raised' : visible ? 'bg-raised' : 'hover:bg-raised/60'}`}>
     {drop && <span aria-hidden className={`absolute inset-x-1 h-0.5 rounded bg-accent ${drop === 'before' ? '-top-0.5' : '-bottom-0.5'}`} />}
     <button onClick={() => actions.show(tab.id)} onDoubleClick={() => { if (wide) rename() }} onAuxClick={(event) => { if (event.button === 1) actions.close(tab.id) }}
       onKeyDown={(event) => {
@@ -294,7 +302,7 @@ function TabRow({ tab, above, next, afterNext, group, mixed, space, state, shown
         if (event.key === 'ArrowUp' ? above : next) actions.move(tab.id, space.id, event.key === 'ArrowUp' ? above : afterNext, folder)
         window.requestAnimationFrame(() => row.focus())  // moving the row takes the focus away
       }} aria-current={tab.id === focus ? 'page' : undefined}
-      title={tab.project ? `${title}（${tab.project}）` : title} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm">
+      title={tab.project ? `${title}（${tab.project}）` : title} className="ir-item min-w-0 flex-1">
       <Icon className={`size-4 shrink-0 ${tab.id === focus ? 'text-accent' : 'text-muted'}`} aria-hidden />
       <span className="min-w-0 flex-1"><span className="block truncate">{title}</span>
         {project && <span className="block truncate text-xs text-muted">{project}</span>}</span>

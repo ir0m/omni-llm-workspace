@@ -1,3 +1,5 @@
+@import "./irom-theme.css";
+@import "./irom-ui.css";
 @import "tailwindcss";
 
 /* Colors are tokens so light and dark share one set of class names (bg-surface, text-muted, ...). */
@@ -123,3 +125,10 @@ body {
   background-image: conic-gradient(var(--color-raised) 25%, transparent 0 50%, var(--color-raised) 0 75%, transparent 0);
   background-size: 16px 16px;
 }
+
+/* Preserve the pane resizer and the phone drawer width. */
+@media (min-width: 768px) {
+  .ir-rail[data-irom="omni"] { width: var(--sidebar-w); }
+}
+.omni-finder-field:focus-within { outline: 2px solid var(--irom-secondary); outline-offset: 2px; }
+.omni-finder-field input:focus-visible { outline: none; }

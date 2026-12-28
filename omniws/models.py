@@ -195,3 +195,47 @@ class WorkflowStep(Base):
     finished_at: Mapped[int | None] = mapped_column(Integer, default=None)
 
     workflow: Mapped[WorkflowRun] = relationship(back_populates="steps")
+
+
+class Mission(Base):
+    """Coordinates a shared goal, contract, and interactive subagents across multiple projects."""
+
+    __tablename__ = "missions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    goal: Mapped[str] = mapped_column(Text, default="")
+    contract: Mapped[str] = mapped_column(Text, default="")
+    shared_notes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active | completed | archived
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+    updated_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+
+    agents: Mapped[list[MissionAgent]] = relationship(
+        back_populates="mission",
+        order_by="MissionAgent.created_at",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class MissionAgent(Base):
+    """One project-scoped subagent inside a Mission, linked to a workflow and interactive conversations."""
+
+    __tablename__ = "mission_agents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    mission_id: Mapped[str] = mapped_column(ForeignKey("missions.id", ondelete="CASCADE"), index=True)
+    project: Mapped[str] = mapped_column(String(200), index=True)
+    role: Mapped[str] = mapped_column(String(24), default="implementer")  # implementer | verifier | reviewer | researcher
+    title: Mapped[str] = mapped_column(String(200), default="")
+    instruction: Mapped[str] = mapped_column(Text, default="")
+    workflow_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    verify_conversation_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    last_verify: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+    updated_at: Mapped[int] = mapped_column(Integer, default=now_ms)
+
+    mission: Mapped[Mission] = relationship(back_populates="agents")

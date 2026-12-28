@@ -5,6 +5,7 @@ import {
   api, ApiError, type AppConfig, type Executor, type GateId, type InboxApproval, type WorkflowPermissions, type Evaluation, type FileDiff, type GraphNode, type Mode, type Target, type Trial, type VerifyContractResponse, type WorkflowKind, type WorkflowPreset,
   type Restored, type WorkflowRun, type WorkflowStep, type WorkflowTurn, type WorkflowCommit, type Worktree, type WorktreeResult,
 } from '../api'
+import { journalDraft, journalResult, linkJournal } from '../journal'
 import type { Shell } from '../shell'
 import { askToNotify } from '../notify'
 import { COMMENT_LIMIT, compose, placeOf, useDraft, type Notes } from '../diffNotes'
@@ -119,7 +120,7 @@ export default function GraphView({ project, runId, width, visible, shell, tabId
           {listed ? <Run key={listed.id} run={listed} preset={presets.find((item) => item.kind === listed.kind)} width={Math.min(room, 864)} visible={visible} shell={shell} tabId={tabId} onChange={put} onDelete={() => void remove([listed])} />
             : <p className="text-sm text-muted">読み込み中…</p>}
         </> : <>
-          <NewRun project={project} presets={presets} width={Math.min(room, 864)} shell={shell} onStarted={(run) => { put(run); onRun(run.id) }} />
+          <NewRun project={project} presets={presets} width={Math.min(room, 864)} shell={shell} onStarted={(run) => { linkJournal(project, run.id); put(run); onRun(run.id) }} />
           {!beside && !!runs?.length && <section className="mt-8"><h3 className="mb-2 text-sm font-medium text-muted">これまでの実行</h3>{list}</section>}
           <Copies project={project} shell={shell} tabId={tabId} visible={visible} />
         </>}
@@ -160,7 +161,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   project: string; presets: WorkflowPreset[]; width: number; shell: Shell; onStarted: (run: WorkflowRun) => void
 }) {
   const [kind, setKind] = useState<WorkflowKind>('plan-code-review')
-  const [goal, setGoal] = useState('')
+  const [goal, setGoal] = useState(() => journalDraft(project)?.title ?? '')
   const [tasks, setTasks] = useState(['', ''])
   const [coder, setCoder] = useState('')
   const [reviewer, setReviewer] = useState('')
@@ -251,6 +252,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   return <form onSubmit={(event) => { event.preventDefault(); void start() }}>
     <h2 className="text-lg font-semibold">作業をまとめて任せる</h2>
 
+    {journalDraft(project) && <p className="mt-2 text-sm text-muted">手帳 #{journalDraft(project)?.task} からの下書きです。内容を確認して開始してください。</p>}
     <h3 className={step}>1. 進め方</h3>
     <div role="radiogroup" aria-label="進め方" className={`grid gap-2 ${width >= 760 ? 'grid-cols-4' : width >= 420 ? 'grid-cols-2' : ''}`}>
       {presets.map((item) => <button key={item.kind} type="button" role="radio" aria-checked={item.kind === kind} onClick={() => setKind(item.kind)}
@@ -423,6 +425,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
   const commits = Array.isArray(run.state.commits) ? run.state.commits as WorkflowCommit[] : []
   const results = Array.isArray(run.state.fanout_results) ? run.state.fanout_results as { project?: string }[] : []
   const copies = [run.state.work_project, ...results.map((item) => item.project)].filter((name): name is string => typeof name === 'string' && name !== run.project)
+  const journal = journalResult(run.project, run.id, run.status)
   const goal = typeof run.config.goal === 'string' ? run.config.goal : ''
   const tasks = Array.isArray(run.config.tasks) ? run.config.tasks as string[] : []
   const check = typeof run.config.verify_command === 'string' ? run.config.verify_command : null
@@ -442,6 +445,33 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
         <p className="text-sm"><span role="status" className={STATUS[asks.length ? 'waiting_approval' : run.status].tone}>{STATUS[asks.length ? 'waiting_approval' : run.status].text}</span><span className="text-muted"> · {preset?.name ?? run.kind}</span></p></div>
       {(run.status === 'interrupted' || run.status === 'paused') && <button disabled={busy} onClick={() => void act(() => api.resumeWorkflow(run.id), '再開できませんでした')}
         className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-sm text-accent-fg disabled:opacity-50"><RotateCcw className="size-4" aria-hidden />続きから再開</button>}
+      <button disabled={busy} onClick={async () => {
+        setBusy(true); setError(null)
+        try {
+          const res = await api.openWorkflowSubagent(run.id, { role: 'implementer', node_id: node?.id ?? null })
+          shell.refreshConversations()
+          shell.open({ kind: 'chat', project: res.project, ref: res.conversation_id }, 'beside', tabId)
+          shell.notify('サブエージェントとの会話を開きました')
+        } catch (caught) { setError(message(caught, 'サブエージェントを開けませんでした')) }
+        finally { setBusy(false) }
+      }} className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-raised disabled:opacity-50" title="このグラフの文脈を引き継いで分割画面で直接会話・追加指示">
+        <MessageSquare className="size-4" aria-hidden />サブエージェントと会話
+      </button>
+      <button disabled={busy} onClick={async () => {
+        setBusy(true); setError(null)
+        try {
+          const res = await api.openWorkflowSubagent(run.id, {
+            role: 'verifier', node_id: node?.id ?? null,
+            message: 'このグラフの変更内容・テスト・境界条件を独立した視点で検証し、問題点と修正案を報告してください。',
+          })
+          shell.refreshConversations()
+          shell.open({ kind: 'chat', project: res.project, ref: res.conversation_id }, 'beside', tabId)
+          shell.notify(res.started ? '独立検証サブエージェントを開始しました' : '独立検証チャットを開きました')
+        } catch (caught) { setError(message(caught, '独立検証を開始できませんでした')) }
+        finally { setBusy(false) }
+      }} className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-raised disabled:opacity-50" title="別コンテキストの検証サブエージェントを分割画面で起動">
+        <ShieldCheck className="size-4" aria-hidden />別AIで検証
+      </button>
       {(working(run) || run.status === 'waiting_approval') && <button disabled={busy} onClick={() => void act(async () => { await api.cancelWorkflow(run.id); return api.workflow(run.id) }, '停止できませんでした')}
         className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted hover:text-danger disabled:opacity-50"><Square className="size-4" aria-hidden />停止</button>}
       {!working(run) && <button disabled={busy} onClick={onDelete} className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm text-muted hover:text-danger disabled:opacity-50"><Trash2 className="size-4" aria-hidden />削除</button>}
@@ -453,6 +483,7 @@ function Run({ run, preset, width, visible, shell, tabId, onChange, onDelete }: 
         onChange={(value) => { setChosen(value); void act(() => api.setWorkflowPermissions(run.id, value), '権限を変更できませんでした').finally(() => setChosen(null)) }} /></div>}
     </div>}
     <p aria-label="使うものと場所" className="mt-2 break-words px-1 text-xs text-muted">{[...models, ...(reading ? ['読み取りだけ'] : [`チェック: ${check ?? 'なし'}`]), `場所: ${place}`, ...(run.usage?.costUsd !== undefined ? [`費用の合計: ${costText(run.usage)}`] : [])].join(' · ')}</p>
+    {journal && <a className="mt-2 inline-block text-sm text-accent underline" href={journal.href} target="_blank" rel="noreferrer">手帳に作業リンクを記録する（{journal.origin}）</a>}
     {(tasks.length > 0 || goal !== run.title) && <details className="mt-2 text-sm"><summary className="cursor-pointer text-muted">頼んだこと</summary>
       {tasks.length ? <ol className="mt-1 list-decimal space-y-1 pl-6">{tasks.map((task, index) => <li key={index} className="whitespace-pre-wrap">{task}</li>)}</ol> : <p className="mt-1 whitespace-pre-wrap">{goal}</p>}</details>}
     {broken && working(run) && <p role="status" className="mt-2 text-xs text-warn">接続が切れました。再接続しています…</p>}
