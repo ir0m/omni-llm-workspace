@@ -4,12 +4,12 @@
   --irom-surface: #f6f8fb;
   --irom-raised: #e8eef7;
   --irom-border: #dbe2ed;
-  --irom-fg: #14243c;
+  --irom-fg: #161b22;
   --irom-muted: #58677c;
-  --irom-accent: #1d3f72;
+  --irom-accent: #24282f;
   --irom-accent-fg: #ffffff;
-  --irom-secondary: #345986;
-  --irom-radius: 8px;
+  --irom-secondary: #434d5b;
+  --irom-radius: 4px;
   --color-bg: var(--irom-bg);
   --color-surface: var(--irom-surface);
   --color-raised: var(--irom-raised);
@@ -19,10 +19,10 @@
   --color-accent: var(--irom-accent);
   --color-accent-fg: var(--irom-accent-fg);
   --color-secondary: var(--irom-secondary);
-  --radius-md: 4px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --radius-2xl: 16px;
+  --radius-md: 0px;
+  --radius-lg: 4px;
+  --radius-xl: 8px;
+  --radius-2xl: 12px;
 }
 @media (prefers-color-scheme: dark) {
 :root:root {
@@ -32,10 +32,10 @@
   --irom-border: #32435e;
   --irom-fg: #ebf1fa;
   --irom-muted: #a9b7cc;
-  --irom-accent: #99bff5;
+  --irom-accent: #dfe4ec;
   --irom-accent-fg: #081729;
   --irom-secondary: #a7c7ef;
-  --irom-radius: 8px;
+  --irom-radius: 4px;
   --color-bg: var(--irom-bg);
   --color-surface: var(--irom-surface);
   --color-raised: var(--irom-raised);
@@ -45,9 +45,9 @@
   --color-accent: var(--irom-accent);
   --color-accent-fg: var(--irom-accent-fg);
   --color-secondary: var(--irom-secondary);
-  --radius-md: 4px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --radius-2xl: 16px;
+  --radius-md: 0px;
+  --radius-lg: 4px;
+  --radius-xl: 8px;
+  --radius-2xl: 12px;
 }
 }
