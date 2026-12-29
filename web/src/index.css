@@ -5,12 +5,12 @@
 /* Colors are tokens so light and dark share one set of class names (bg-surface, text-muted, ...). */
 @theme {
   --color-bg: #ffffff;
-  --color-surface: #f6f7f9;
-  --color-raised: #eceef2;
-  --color-border: #e3e5ea;
-  --color-fg: #14161b;
-  --color-muted: #5f6573;
-  --color-accent: #4f46e5;
+  --color-surface: #f5f5f5;
+  --color-raised: #eaeaea;
+  --color-border: #d4d4d4;
+  --color-fg: #111111;
+  --color-muted: #595959;
+  --color-accent: #111111;
   --color-accent-fg: #ffffff;
   --color-ok: #15803d;
   --color-warn: #b45309;
@@ -21,14 +21,14 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg: #0b0d12;
-    --color-surface: #12151c;
-    --color-raised: #1a1e27;
-    --color-border: #262b36;
-    --color-fg: #e7e9ee;
-    --color-muted: #9097a5;
-    --color-accent: #818cf8;
-    --color-accent-fg: #0b0d12;
+    --color-bg: #0a0a0a;
+    --color-surface: #141414;
+    --color-raised: #222222;
+    --color-border: #333333;
+    --color-fg: #f5f5f5;
+    --color-muted: #a3a3a3;
+    --color-accent: #ffffff;
+    --color-accent-fg: #0a0a0a;
     --color-ok: #4ade80;
     --color-warn: #fbbf24;
     --color-danger: #f87171;
