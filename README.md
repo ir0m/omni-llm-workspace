@@ -392,17 +392,22 @@ scripts/check --ui   # 上記に加えて Playwright による PC/スマホ E2E�
 - `omniws/providers/`: API・ローカル LLM 連携
 - `omniws/routing.py` / `omniws/pricing.py`: 自動ルーティングの候補集め（使えるモデル・残量・設定）と、API の単価の表
 - `omniws/files.py` / `omniws/scripts_runner.py` / `omniws/shared_log.py`: ファイル/Git 操作・0トークン実行・サーバー共有ログ
-- `web/src/spaces.ts`: スペース・タブ・分割配置のデータと操作（画面に依存しない関数）、`web/src/useSpaces.ts`: その保存と端末間の同期（`/api/spaces`）
+- `web/src/spaces.ts`: スペース・タブ・分割配置のデータと操作（画面に依存しない関数）、`web/src/useSpaces.ts`: その保存と端末間の同期（`/api/spaces`）、`web/src/journal.ts`: Management / Portfolio との連携 URL 生成・解析
 - `web/src/components/`: 画面コンポーネント（`Workspace.tsx`: 全体とタブ操作、`Sidebar.tsx`, `Pane.tsx`, `Finder.tsx`: 検索とプロジェクト、`ChatView.tsx`, `GraphView.tsx`, `DocsView.tsx`, `GitPanel.tsx`, `ScriptsPanel.tsx`, `TerminalPanel.tsx` 等）
 
 ## ライセンス
 
 MIT
 
-### irom のテンプレートと手帳
+### Blueprints・Management・Portfolio との連携
 
-プロジェクトのルート配下にある `core/dev-blueprints/irom-catalog.json`（旧配置の `irom-dev-template/irom-catalog.json` にもフォールバック）を読み込みます。「新しいプロジェクト」で組織、テンプレート、Web のテーマを選べます。作成権限は通常と同じです。生成物は信頼できるカタログから選び、初回のコマンド実行前に内容を確認してください。未配置時は従来の空のプロジェクトを作成できます。
-
-手帳から「Omni で開く」を選ぶとグラフの指示欄にタスク名が入ります。実行は手動です。このブラウザのタブで開始したグラフには、手帳へ実行リンクを返すボタンが表示されます。宛先を確認して操作してください。タブを閉じると戻り先の記憶は消えます。
-
-PC は左の一覧でタブを選び、右で会話やファイルを開きます。左の幅は初期値 288px で、変更・折りたたみもできます。スマホでは下の「タブ」から一覧を開きます。手帳・Studio と共通の操作部品と確認基準は [共通設計・テスト規約](docs/IROM.md) にまとめています。
+- **Blueprints（`core/dev-blueprints`）連携**:
+  - プロジェクトルート配下の `core/dev-blueprints/irom-catalog.json`（旧配置 `irom-dev-template/irom-catalog.json` にもフォールバック）を読み込み、「新しいプロジェクト」から組織・テンプレート・テーマ（既定: 墨・完全白黒）を選んで作成できます。未配置時は従来の空フォルダ作成が使えます。
+  - 読み取り専用 API（`GET /api/projects/blueprints`）で `prompts/`・`typst/` を参照し、**チャット入力欄からのプロンプトテンプレート挿入**と、**Docs での Typst テンプレート新規作成**（`report.typ`・`math-note.typ`・`slides.typ`）に対応しています。
+- **Management 連携**:
+  - Management のタスクやネタ帳（`mode=stock`）から「Workspace で作業」で開くと、グラフやチャットの指示欄へ内容が入ります（実行は手動）。
+  - このタブで開始したグラフには「Management に作業リンクを記録」ボタンが表示され、宛先を確認して作業リンクや完了状態を戻せます（タブを閉じると戻り先の記憶は消えます）。
+- **Portfolio 連携**:
+  - チャットの返答から「Portfolio 下書き」で Portfolio 管理画面（`/admin#draft?...`）へ直接送って記事化できます。
+- **デザイン・レイアウト**:
+  - `irom-theme.css`（墨・完全白黒、ライト/ダーク対応）と `irom-ui.css` を採用しています。PC は左レール（既定 288px・リサイズ／折りたたみ可）でタブを選び、スマホは下部バーの「タブ」から切り替えます。共通の確認基準は [共通設計・テスト規約](docs/IROM.md) を参照してください。
