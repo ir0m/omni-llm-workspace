@@ -252,7 +252,7 @@ function NewRun({ project, presets, width, shell, onStarted }: {
   return <form onSubmit={(event) => { event.preventDefault(); void start() }}>
     <h2 className="text-lg font-semibold">作業をまとめて任せる</h2>
 
-    {journalDraft(project) && <p className="mt-2 text-sm text-muted">手帳 #{journalDraft(project)?.task} からの下書きです。内容を確認して開始してください。</p>}
+    {journalDraft(project) && <p className="mt-2 text-sm text-muted">Management #{journalDraft(project)?.task} からの下書きです。内容を確認して開始してください。</p>}
     <h3 className={step}>1. 進め方</h3>
     <div role="radiogroup" aria-label="進め方" className={`grid gap-2 ${width >= 760 ? 'grid-cols-4' : width >= 420 ? 'grid-cols-2' : ''}`}>
       {presets.map((item) => <button key={item.kind} type="button" role="radio" aria-checked={item.kind === kind} onClick={() => setKind(item.kind)}

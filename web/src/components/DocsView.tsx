@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowRight, CheckSquare, ChevronRight, ChevronsDownUp, Columns2, CopyPlus, ExternalLink, Download, Eye, FilePlus, FolderInput, FolderPlus, FolderTree, List, ListChecks, MoreHorizontal, PenTool, Pencil, Play, Presentation, RefreshCw, Save, Sparkles, SquarePen, Trash2, Upload, X } from 'lucide-react'
-import { api, ApiError, type AiContextPack, type CompileResult, type NoteIndex, type ProjectSearchResult } from '../api'
+import { api, ApiError, type AiContextPack, type BlueprintAsset, type CompileResult, type NoteIndex, type ProjectSearchResult } from '../api'
 import NoteMarkdown from './NoteMarkdown'
 import Tree, { FILE_DRAG, type Entry } from './Tree'
 import { below, Menu, MenuItem, MenuLine, shortName, type Point } from './ui'
@@ -545,6 +545,27 @@ export default function DocsView({ project, path, jump: target, width, visible, 
   }
   const uncheck = () => { setChecked(new Map()); setSelecting(false) }
 
+  const [typstMenu, setTypstMenu] = useState<Point | null>(null)
+  const [typstTemplates, setTypstTemplates] = useState<BlueprintAsset[] | null>(null)
+
+  async function createFromTypstTemplate(tpl: BlueprintAsset) {
+    setTypstMenu(null)
+    if (!leave()) return
+    const dir = folder ? `${folder}/` : folderOf(path ?? '')
+    const stem = (tpl.defaultFilename || `${tpl.id}.typ`).replace(/\.typ$/i, '')
+    const stamp = new Date().toISOString().slice(0, 10)
+    const target = `${dir}${stem}-${stamp}.typ`
+    try {
+      await api.saveFile(project, target, tpl.content, null, true)
+      setDirty(false)
+      onPath(target)
+      refreshFiles()
+      void onProjectsChanged()
+    } catch (error) {
+      failed(error, 'テンプレートから作成できませんでした')
+    }
+  }
+
   const rename = (entry: Entry) => setForm({ kind: 'rename', value: entry.path, from: [entry] })
   const duplicate = (entry: Entry) => setForm({ kind: 'copy', value: entry.path.replace(/(\.[^./]+)?$/, '-copy$1'), from: [entry] })
   const openTabs = (entries: Entry[]) => { for (const entry of entries) if (!entry.folder) choose(entry.path, true) }
@@ -786,6 +807,12 @@ export default function DocsView({ project, path, jump: target, width, visible, 
                 <input ref={uploadInput} type="file" multiple hidden onChange={(e) => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = '' }} />
                 <button onClick={() => setForm({ kind: 'file', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいファイル" title="新しいファイル"><FilePlus className="size-4" aria-hidden /></button>
                 <button onClick={() => void createInkNote()} className={icon} aria-label="新しい手書きノート" title="新しい手書きノート（.ink.svg）"><PenTool className="size-4" aria-hidden /></button>
+                <button onClick={(event) => {
+                  setTypstMenu(below(event.currentTarget))
+                  if (typstTemplates === null) {
+                    api.blueprints().then((data) => setTypstTemplates(data.typst)).catch(() => setTypstTemplates([]))
+                  }
+                }} className={icon} aria-label="Typst テンプレートから作成" title="Blueprints Typst テンプレートから作成"><Sparkles className="size-4" aria-hidden /></button>
                 <button onClick={() => setForm({ kind: 'folder', value: folder ? `${folder}/` : folderOf(path ?? '') })} className={icon} aria-label="新しいフォルダ" title="新しいフォルダ"><FolderPlus className="size-4" aria-hidden /></button>
                 <button onClick={() => uploadInput.current?.click()} disabled={uploading} className={icon} aria-label="ファイルをアップロード" title="ファイルをアップロード"><Upload className="size-4" aria-hidden /></button>
                 <button onClick={(event) => setMenu({ entry: current[0], at: below(event.currentTarget) })} disabled={!folder && !path} className={`${icon} ml-auto`} aria-haspopup="menu"
@@ -929,6 +956,17 @@ export default function DocsView({ project, path, jump: target, width, visible, 
         </>}
       </div>
     </div>
+    {typstMenu && (
+      <Menu at={typstMenu} onClose={() => setTypstMenu(null)} label="Typst テンプレート">
+        {typstTemplates === null ? (
+          <div className="px-3 py-1.5 text-xs text-muted">読み込み中…</div>
+        ) : typstTemplates.length === 0 ? (
+          <div className="px-3 py-1.5 text-xs text-muted">Typst テンプレートが見つかりません</div>
+        ) : typstTemplates.map((tpl) => (
+          <MenuItem key={tpl.id} icon={FilePlus} label={tpl.name} onClick={() => void createFromTypstTemplate(tpl)} />
+        ))}
+      </Menu>
+    )}
     {menu && (() => {
       const { entry } = menu
       const many = checked.has(entry.path) && checked.size > 1

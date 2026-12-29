@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowUp, File as FileIcon, MessageSquarePlus, Mic, MicOff, Paperclip, SlidersHorizontal, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
+import { ArrowUp, BookOpen, ExternalLink, File as FileIcon, MessageSquarePlus, Mic, MicOff, Paperclip, SlidersHorizontal, Sparkles, Square, Timer, Workflow, Wrench, X } from 'lucide-react'
 import {
-  api, attachmentsOf, attachmentUrl, textOf, uploadAttachment, type AiContextPack, type AttachmentInfo, type ApprovalMode, type Draft, type Mode,
+  api, attachmentsOf, attachmentUrl, textOf, uploadAttachment, type AiContextPack, type AttachmentInfo, type ApprovalMode, type BlueprintAsset, type Draft, type Mode,
   type McpServer, type PermissionAsk, type Target,
 } from '../api'
+import { consumeStockDraft, portfolioDraftUrl } from '../journal'
 import { useConversation } from '../useConversation'
 import { askToNotify } from '../notify'
 import ApprovalCard from './ApprovalCard'
@@ -148,7 +149,33 @@ export default function ChatView(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known])
   const [target, setTarget] = useState<Target | null>(null)
-  const [input, setInput] = useState(() => readInput(slot))
+  const [input, setInput] = useState(() => {
+    const existing = readInput(slot)
+    if (existing) return existing
+    if (!conversationId) {
+      const stock = consumeStockDraft()
+      if (stock) return stock.prompt
+    }
+    return ''
+  })
+  const [promptMenuOpen, setPromptMenuOpen] = useState(false)
+  const [prompts, setPrompts] = useState<BlueprintAsset[] | null>(null)
+  const openPromptMenu = () => {
+    setPromptMenuOpen((open) => {
+      const next = !open
+      if (next && prompts === null) {
+        api.blueprints().then((data) => setPrompts(data.prompts)).catch(() => setPrompts([]))
+      }
+      return next
+    })
+  }
+  const sendToPortfolio = () => {
+    const lastAssistant = [...(detail?.messages ?? [])].reverse().find((m) => m.role === 'assistant')
+    const body = (lastAssistant ? textOf(lastAssistant) : '') || input.trim()
+    if (!body) return
+    const title = detail?.title || body.split('\n')[0].replace(/^#+\s*/, '').slice(0, 80)
+    window.open(portfolioDraftUrl(title, body, 'dev'), '_blank', 'noopener')
+  }
   const composer = useRef<HTMLTextAreaElement>(null)
   // A new chat gets the keyboard at once (on touch screens it would open the on-screen keyboard)
   useEffect(() => { if (active && !conversationId && !touch) composer.current?.focus() }, [active, conversationId])
@@ -274,7 +301,7 @@ export default function ChatView(props: Props) {
   // The window title shows what is waiting
   useEffect(() => {
     if (!active) return
-    const base = detail?.title ? `${detail.title} · OmniLLMWorkspace` : 'OmniLLMWorkspace'
+    const base = detail?.title ? `${detail.title} · Workspace` : 'Workspace'
     document.title = live?.permissions.length ? `（承認待ち）${base}` : live ? `（応答中）${base}` : base
   }, [active, live, detail?.title])
 
@@ -702,6 +729,37 @@ export default function ChatView(props: Props) {
             title={live ? '応答中は添付できません' : 'ファイルを添付'}>
             <Paperclip className="size-5" aria-hidden />
           </button>}
+          {!folded && <div className="relative">
+            <button type="button" onClick={openPromptMenu} aria-expanded={promptMenuOpen}
+              className="rounded-xl p-2 text-muted hover:text-fg" aria-label="Blueprints プロンプトを挿入" title="Blueprints プロンプトを挿入">
+              <BookOpen className="size-5" aria-hidden />
+            </button>
+            {promptMenuOpen && (
+              <div className="absolute bottom-11 left-0 z-30 max-h-[50dvh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-border bg-bg p-1.5 shadow-lg">
+                <div className="px-2 py-1 text-[11px] font-medium text-muted">Blueprints プロンプト</div>
+                {prompts === null ? (
+                  <p className="px-2 py-2 text-xs text-muted">読み込み中…</p>
+                ) : prompts.length === 0 ? (
+                  <p className="px-2 py-2 text-xs text-muted">プロンプトが見つかりません</p>
+                ) : prompts.map((item) => (
+                  <button key={item.id} type="button" onClick={() => {
+                    setInput((cur) => cur.trim() ? `${item.content.trim()}\n\n${cur}` : item.content.trim())
+                    setPromptMenuOpen(false)
+                    composer.current?.focus()
+                  }} className="block w-full rounded-lg px-2 py-1.5 text-left hover:bg-raised">
+                    <span className="block text-xs font-medium text-fg">{item.name}</span>
+                    {item.description && <span className="block truncate text-[11px] text-muted">{item.description}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>}
+          {!folded && ((detail?.messages?.some((m) => m.role === 'assistant')) || input.trim()) && (
+            <button type="button" onClick={sendToPortfolio}
+              className="rounded-xl p-2 text-muted hover:text-accent" aria-label="Portfolio 下書きへ送る" title="Portfolio 下書きへ送る">
+              <ExternalLink className="size-5" aria-hidden />
+            </button>
+          )}
           {(!folded || dictation.listening) && <button onClick={() => dictation.toggle()} disabled={!!voiceBlocked} aria-pressed={dictation.listening}
             aria-label={dictation.listening ? '音声入力を止める' : '音声入力'}
             title={voiceBlocked ?? (dictation.listening ? '音声入力を止める（話した内容は入力欄に残ります）' : '音声入力（ブラウザの音声認識を使います）')}

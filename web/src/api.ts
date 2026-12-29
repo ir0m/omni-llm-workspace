@@ -178,6 +178,20 @@ export type TemplateOrg = {
   themes: { id: string; name: string }[]
   templates: { id: string; name: string; theme: string; base: string; version: string; description: string }[]
 }
+
+export type BlueprintAsset = {
+  id: string
+  name: string
+  description: string
+  category: string
+  defaultFilename: string
+  content: string
+}
+
+export type BlueprintAssets = {
+  prompts: BlueprintAsset[]
+  typst: BlueprintAsset[]
+}
 export type ProjectList = {
   root: string
   can_create: boolean
@@ -659,6 +673,7 @@ export const api = {
   notes: (project: string, path: string, q: string) => request<NoteIndex>('GET',
     `/api/projects/${projectPath(project)}/notes?${new URLSearchParams({ path, q })}`),
   templates: () => request<TemplateOrg[]>('GET', '/api/projects/templates'),
+  blueprints: () => request<BlueprintAssets>('GET', '/api/projects/blueprints'),
   createProject: (body: { choice?: { org: string; template: string; theme: string; version: string }; name: string; git_init: boolean; readme: boolean; gitignore: boolean }) =>
     request<{ name: string }>('POST', '/api/projects', body),
   cloneProject: (body: { url: string; name?: string }) => request<{ name: string }>('POST', '/api/projects/clone', body),

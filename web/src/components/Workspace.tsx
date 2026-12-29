@@ -428,7 +428,7 @@ export default function Workspace({ onSignedOut }: { onSignedOut: () => void }) 
 
   const focusedTitle = titles(focusedTab)
   useEffect(() => {
-    if (focusedTab.kind !== 'chat') document.title = `${focusedTitle} · OmniLLMWorkspace`
+    if (focusedTab.kind !== 'chat') document.title = `${focusedTitle} · Workspace`
   }, [focusedTab.kind, focusedTitle])
 
   const openSettings = useMemo(() => config?.capabilities?.includes('settings') ? () => { setDrawerOpen(false); setSettingsOpen(true) } : null, [config])

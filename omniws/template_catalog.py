@@ -57,6 +57,60 @@ def summary(root: Path) -> list[dict]:
                            for t in org["templates"]]} for org in catalog(root)]
 
 
+def _read_indexed_assets(base: Path, kind: str, key: str) -> list[dict]:
+    folder = base / kind
+    index_path = folder / "index.json"
+    if not folder.is_dir() or folder.is_symlink() or not index_path.is_file() or index_path.is_symlink():
+        return []
+    try:
+        if index_path.stat().st_size > 200_000:
+            return []
+        doc = json.loads(index_path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            return []
+        entries = doc.get(key)
+        if not isinstance(entries, list):
+            return []
+        out: list[dict] = []
+        for item in entries[:50]:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or "")
+            rel_file = str(item.get("file") or "")
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", item_id) or not re.fullmatch(r"[A-Za-z0-9_.-]+", rel_file):
+                continue
+            target = folder / rel_file
+            if (not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(folder.resolve())
+                    or target.stat().st_size > 200_000):
+                continue
+            out.append({
+                "id": item_id,
+                "name": str(item.get("name") or item_id)[:80],
+                "description": str(item.get("description") or "")[:240],
+                "category": str(item.get("category") or "")[:40],
+                "defaultFilename": str(item.get("defaultFilename") or rel_file)[:80],
+                "content": target.read_text(encoding="utf-8"),
+            })
+        return out
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def blueprints_assets(root: Path) -> dict[str, list[dict]]:
+    resolved_root = root.resolve()
+    candidates = (root / "core" / "dev-blueprints", root / "dev-blueprints")
+    base = next(
+        (p for p in candidates if p.is_dir() and not p.is_symlink() and p.resolve().is_relative_to(resolved_root)),
+        None,
+    )
+    if base is None:
+        return {"prompts": [], "typst": []}
+    return {
+        "prompts": _read_indexed_assets(base, "prompts", "prompts"),
+        "typst": _read_indexed_assets(base, "typst", "templates"),
+    }
+
+
 def pick(items, key):
     for item in items:
         if item["id"] == key:

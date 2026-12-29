@@ -66,6 +66,12 @@ async def list_templates(request: Request):
         raise failure(exc) from exc
 
 
+@router.get("/blueprints")
+async def list_blueprints(request: Request):
+    config = settings(request)
+    return await run_in_threadpool(template_catalog.blueprints_assets, config.omni_projects_dir)
+
+
 @router.post("", status_code=201)
 async def create_project(body: NewProject, request: Request):
     config = settings(request)

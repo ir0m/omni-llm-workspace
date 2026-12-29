@@ -124,7 +124,7 @@ export default function Sidebar(props: Props) {
     <aside data-irom="omni" aria-label="スペースとタブ" inert={hidden} style={widthVar('sidebar', props.width)}
       className={wide ? `relative flex w-[var(--sidebar-w)] shrink-0 flex-col border-r border-border bg-surface ${props.collapsed ? 'hidden' : 'ir-rail'}`
         : `ir-rail fixed inset-y-0 left-0 z-40 flex w-[19rem] max-w-[85vw] flex-col border-r border-border bg-surface pt-[env(safe-area-inset-top)] transition-transform ${props.open ? '' : '-translate-x-full'}`}>
-      <div className="ir-brand"><PanelsTopLeft aria-hidden />Omni</div>
+      <div className="ir-brand"><PanelsTopLeft aria-hidden />Workspace</div>
       <div className="flex items-center gap-2 px-3 pb-2">
         <button onClick={props.onSearch} aria-label="検索・移動" className="ir-field flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg px-2.5 py-2 text-left text-sm text-muted hover:text-fg">
           <Search className="size-4 shrink-0" aria-hidden /><span className="flex-1 truncate">検索・移動</span><kbd className="hidden font-sans text-xs md:inline">Ctrl K</kbd>

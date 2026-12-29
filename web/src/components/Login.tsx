@@ -9,7 +9,7 @@ function Card({ children }: { children: React.ReactNode }) {
       <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-6">
         <div className="flex items-center gap-2 text-lg font-semibold">
           <CircleDot className="size-5 text-accent" aria-hidden />
-          OmniLLMWorkspace
+          Workspace
         </div>
         {children}
       </div>
