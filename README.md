@@ -1,32 +1,38 @@
 <div align="center">
 
-<img src="assets/banner.webp" alt="OmniLLMWorkspace — すべての AI と、すべての作業を、ひとつの画面に。" width="100%">
+<img src="assets/banner.webp" alt="Workspace (OmniLLMWorkspace) — すべての AI と、すべての作業を、ひとつの画面に。" width="100%">
 
 <br>
 
-<img src="https://img.shields.io/badge/Python_3.12%2B-4f46e5?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
-<img src="https://img.shields.io/badge/FastAPI-0f766e?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
-<img src="https://img.shields.io/badge/React_19-0369a1?style=flat-square&logo=react&logoColor=white" alt="React 19">
-<img src="https://img.shields.io/badge/SQLite-334155?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite">
-<img src="https://img.shields.io/badge/license-MIT-7c3aed?style=flat-square" alt="MIT License">
+<img src="https://img.shields.io/badge/Python_3.12%2B-111111?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
+<img src="https://img.shields.io/badge/FastAPI-111111?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
+<img src="https://img.shields.io/badge/React_19-111111?style=flat-square&logo=react&logoColor=white" alt="React 19">
+<img src="https://img.shields.io/badge/SQLite-111111?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite">
+<img src="https://img.shields.io/badge/license-MIT-111111?style=flat-square" alt="MIT License">
 
-[**クイックスタート**](#クイックスタート) · [**見る**](#見る) · [**セットアップ**](#セットアップ) · [**設定**](#設定) · [**機能の詳細**](#機能の詳細) · [**運用**](#運用) · [**開発**](#開発テスト)
+[**画面**](#画面) · [**クイックスタート**](#クイックスタート) · [**主な機能**](#主な機能) · [**コマンド・設定**](#コマンド設定) · [**運用・テスト**](#運用テスト)
 
 </div>
 
 <br>
 
-自分のサーバーで動かす、利用者 1 人のための AI ワークスペースです。Claude・Codex・Gemini・ローカル LLM と、コード・文書・端末・Git を、ブラウザのようなタブと分割画面で並べて使えます。PC でもスマホでも、続きから。
+# Workspace (`omni-llm-workspace`)
 
-<img src="assets/screenshots/hero.webp" alt="「大学」スペースに授業ごとのフォルダが並び、線形代数のチャットを開いた画面" width="100%">
+自分のサーバーで動かす、利用者 1 人のための AI ワークスペースです。Claude・Codex・Gemini・Antigravity・ローカル LLM と、コード・文書（Markdown / Typst / LaTeX / PDF / 手書き）・端末・Git を、ブラウザのようなタブと最大 4 分割画面で並べて使えます。デザインは **Blueprints** の墨（完全白黒、ライト/ダーク対応）を採用しています。
 
-| | |
+## 画面
+
+<sub>線形代数プロジェクトを例にしたデモデータ・模擬モデルでの実画面（墨・ダークモード）です。</sub>
+
+<img src="assets/screenshots/hero.webp" alt="Workspace で線形代数の数式チャットを開いた画面" width="100%">
+
+| 分割画面（チャット＋コード） | スマホ幅 |
 |---|---|
-| **どの AI でも** | API・サブスクリプションの CLI・ローカル LLM を、同じ画面で切り替え。内容と費用から自動で選ぶこともできる |
-| **並べて使う** | スペースとタブ、最大 4 分割、全画面。閉じたタブも、分割も、元に戻せる |
-| **任せて、要所で決める** | 計画 → 実装 → 自動チェック → レビューを図で追い、承認の所だけ判断 |
-| **文書まで一か所で** | Markdown・Typst・LaTeX・PDF・手書き・スライド |
-| **手元に置く** | データは自分のサーバーに保存。パスキー認証と、`.env` を上限にした権限 |
+| <img src="assets/screenshots/split.webp" alt="チャットと solver.py を分割表示した画面" width="560"> | <img src="assets/screenshots/mobile.webp" alt="スマホで数式チャットと下部バーを表示した画面" width="200"> |
+
+| Typst 編集＋自動コンパイル PDF | PDF ビューア（注釈・1頁をAIへ） |
+|---|---|
+| <img src="assets/screenshots/typst.webp" alt="report.typ の編集と自動コンパイル結果の PDF プレビュー" width="440"> | <img src="assets/screenshots/pdf.webp" alt="lecture.pdf のビューア画面" width="440"> |
 
 ## クイックスタート
 
@@ -35,8 +41,8 @@
 **1. 入れる**
 
 ```sh
-git clone https://github.com/ir0m/omni-llm-workspace.git
-cd omni-llm-workspace
+git clone https://github.com/ir0m/omni-llm-workspace.git ~/dev/core/omni-llm-workspace
+cd ~/dev/core/omni-llm-workspace
 cp .env.example .env
 uv sync --locked
 (cd web && npm ci && npm run build)
@@ -52,7 +58,7 @@ ANTHROPIC_API_KEY=...
 | 使う AI | 必要なもの |
 |---|---|
 | API | `ANTHROPIC_API_KEY`・`OPENAI_API_KEY`・`GEMINI_API_KEY`・`OPENROUTER_API_KEY` のどれか |
-| ChatGPT のサブスクリプション | Codex CLI で `codex login`（`.env` への記入は不要） |
+| ChatGPT / Claude / Google サブスクリプション | `codex login` / `claude auth login`（＋`OMNI_ALLOW_CLAUDE_SUBSCRIPTION=true`） / `agy`（＋`OMNI_ALLOW_AGY=true`） |
 | ローカル LLM | `OLLAMA_BASE_URL=http://localhost:11434` など |
 
 **3. 始める** — 登録リンクを発行してから、サーバーを起動。
@@ -65,58 +71,22 @@ uv run python -m omniws
 表示されたリンク（15 分・1 回限り）をブラウザで開き、パスキーを登録すれば使えます。
 
 > [!NOTE]
-> ファイルの編集と端末は、初期設定ではオフです。使うときは `.env` で `OMNI_ALLOW_FILE_EDIT=true`・`OMNI_ALLOW_TERMINAL=true` にします。
+> ファイルの編集と端末は初期設定ではオフです。使うときは `.env` で `OMNI_ALLOW_FILE_EDIT=true`・`OMNI_ALLOW_TERMINAL=true` を設定します。
 
-スマホや別の PC から → [ほかの端末から開く](#ほかの端末から開く)　/　Claude などのサブスクリプション → [サブスクリプション CLI](#サブスクリプション-cli)　/　常駐させる → [運用](#運用)
+## 主な機能
 
-## 見る
-
-<sub>大学の授業と個人開発を例にした、デモ用のデータとモデルで撮影しています。</sub>
-
-### 並べて進める
-
-<img src="assets/screenshots/split.webp" alt="時間割アプリのチャット、コード、テストの結果を 3 つに分割して並べた画面" width="100%">
-
-**分割** — AI に相談しながらコードを読み、その場でテストを走らせる。分割した配置はタブ一覧にも出て、そこから組み替えられます。
-
-### 読む・書く
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-<img src="assets/screenshots/pdf.webp" alt="蛍光ペンを引いた講義スライドの PDF と、その内容を質問したチャットを並べた画面" width="100%">
-
-<b>PDF を読みながら質問</b><br>講義スライドに線を引き、開いているページをそのまま AI へ。
-
-</td>
-<td width="50%" valign="top">
-
-<img src="assets/screenshots/typst.webp" alt="物理学実験レポートの Typst 原稿と、コンパイルした PDF を並べた画面" width="100%">
-
-<b>Typst / LaTeX でレポート</b><br>保存するたびにコンパイルし、PDF と行番号つきの診断を横に表示。
-
-</td>
-</tr>
-</table>
-
-### まとめる
-
-<img src="assets/screenshots/folders.webp" alt="授業ごとのフォルダ、タブのメニュー、分割の配置を表示した 3 つのタブ一覧" width="100%">
-
-**スペースとフォルダ** — 大学と個人開発はスペースで、授業やアプリはフォルダで分ける。ドラッグで並べ替えられます。
-
-### どこからでも
-
-<img src="assets/screenshots/mobile.webp" alt="スマホでチャット、講義スライド、タブの一覧を表示した 3 つの画面" width="100%">
-
-**スマホ** — 同じスペースとタブを、通学中でも片手で。
-
-## しくみ
+| 分野 | 概要 |
+|---|---|
+| **どの AI でも** | API・サブスクリプション CLI（Claude Code / Codex / OpenCode / Antigravity）・ローカル LLM を同一画面で切替。内容と費用から自動ルーティングも可能 |
+| **タブと最大 4 分割** | スペースとフォルダで整理、最大 4 分割、全画面、直近 30 回の操作取り消し、端末間の配置同期 |
+| **グラフ（自動作業＋承認）** | 計画 → 実装 → 自動チェック → 実地確認 → 別モデルレビューを図で追い、承認ポイントだけ判断（SQLite チェックポイント永続化・worktree 巻き戻し対応） |
+| **文書（Docs）** | 多言語コード編集、Markdown/Obsidian、Typst/LaTeX 隔離コンパイル、PDF ビューア＆非破壊注釈、手書きノート（`.ink.svg`）、スライド発表者ビュー |
+| **ファイル・Git・端末・0トークン実行** | ファイル操作・横断検索、Git ステージ/コミット/worktree、永続マルチタブ端末、`scripts/`・`Makefile` 等の 0 トークン実行 |
+| **エコシステム連携** | **Blueprints**（テンプレート作成・チャットのプロンプト挿入・Docs の Typst 作成）、**Management**（タスク/ネタ帳から作業起動＆リンク返却）、**Portfolio**（チャット返答から `/admin#draft` へ記事下書き送信） |
 
 ```mermaid
 flowchart LR
-  B["ブラウザ<br/>PC・スマホ"] -- "HTTPS / SSE / WebSocket" --> S["OmniLLMWorkspace<br/>FastAPI"]
+  B["ブラウザ<br/>PC・スマホ"] -- "HTTPS / SSE / WebSocket" --> S["Workspace<br/>FastAPI"]
   S --> E["グラフエンジン<br/>検証・承認・再開"]
   S --> A["エージェント CLI<br/>Claude Code・Codex<br/>Antigravity・OpenCode"]
   S --> P["API・ローカル LLM<br/>Anthropic・OpenAI・Gemini<br/>OpenRouter・Ollama"]
@@ -127,35 +97,25 @@ flowchart LR
   A --> F
 ```
 
-## セットアップ
+## コマンド・設定
 
-### 必要なもの
+### コマンド一覧
 
-- Linux または macOS（Typst/LaTeX の隔離コンパイルは Linux Landlock ABI 3 以降＋`libseccomp.so.2`）
-- Python 3.12 以降と [uv](https://docs.astral.sh/uv/)
-- Node.js 22 以降（画面のビルドに使用）
-- 必要に応じて:
-  - エージェント CLI: [Codex](https://github.com/openai/codex)、[OpenCode](https://opencode.ai/)、Antigravity CLI（`agy`）、Claude Code（`claude`。無ければ Agent SDK 同梱の CLI で動作）。
-  - 補助 CLI: `git`、`pdftotext` / `pdftoppm`（PDF 1ページ抽出用）、`typst` / `tectonic`（文書コンパイル用）
-  - 各社の API キー、またはローカル LLM サーバー
+| 用途 | コマンド |
+|---|---|
+| サーバー起動（既定 `127.0.0.1:8300`） | `uv run python -m omniws` |
+| パスキー登録リンク発行（PC・スマホ追加） | `uv run python -m omniws passkey-link` |
+| 隔離検証（pytest + tsc + Vite ビルド） | `./scripts/check` |
+| 隔離検証＋Playwright PC/スマホ E2E・スクショ確認 | `./scripts/check --ui` |
+| Docs 機能の詳細ブラウザ回帰確認 | `uvx --with playwright==1.56.0 python tests/browser_docs.py /tmp/omni-docs-ui` |
+| 本番 `web/dist` の隔離ビルド・反映＆再起動 | `~/dev/core/dev-blueprints/scripts/release-web omni-llm-workspace --apply` |
+| 0 トークン CLI ヘルパー（PDF 抽出・ログ参照等） | `python3 scripts/omni-helper.py --help` |
 
-### ほかの端末から開く
+### 環境変数・設定
 
-既定では `127.0.0.1:8300` で待ち受けます。外部へ直接公開せず、[Tailscale Serve](https://tailscale.com/kb/1312/serve) などの HTTPS リバースプロキシ経由で開いてください。
+環境設定は `.env` に記述します（全項目は [.env.example](.env.example) を参照）。環境変数は `.env` より優先され、画面側から `.env` の上限を超えて権限を緩めることはできません。
 
-その URL を `.env` の `OMNI_PUBLIC_URLS` に設定し（カンマ区切りで複数可）、サーバーを再起動してから、登録リンクを発行します。
-
-```sh
-uv run python -m omniws passkey-link
-```
-
-URL ごとに表示されるリンクのうち、その端末で使うものを開いてパスキーを作成します。以後は設定（歯車）メニューの「パスキー」から追加・削除できます。
-
-## 設定
-
-環境設定は `.env` に記述します（全項目は [.env.example](.env.example) を参照）。環境変数は `.env` より優先され、`.env` の変更はサーバー再起動で反映されます。設定画面で変更した権限や既定モデルは DB に保存され、`.env` の上限を超えて緩めることはできません。
-
-### 最初に確認する 3 項目
+#### 最初に確認する 3 項目
 
 | 項目 | 内容 |
 |---|---|
@@ -163,15 +123,19 @@ URL ごとに表示されるリンクのうち、その端末で使うものを�
 | `OMNI_PUBLIC_URLS` | ブラウザで開く URL（パスキーは HTTPS または `http://localhost` で動作）。ここ以外のホスト名を使う場合は `OMNI_ALLOWED_HOSTS` に追加 |
 | `OMNI_PROJECTS_DIR` | プロジェクトのルートフォルダ。直下のフォルダがプロジェクトになり、`/` 区切りで 5 階層までグループ化可能 |
 
-### サブスクリプション CLI
+#### ほかの端末（スマホ等）から開く
+
+既定では `127.0.0.1:8300` で待ち受けます。[Tailscale Serve](https://tailscale.com/kb/1312/serve) などの HTTPS リバースプロキシ経由で公開し、その URL を `.env` の `OMNI_PUBLIC_URLS` に設定して再起動後、`uv run python -m omniws passkey-link` でリンクを発行してスマホで開いて登録します（既存端末のパスキーは維持されます。ログイン済み画面の設定→「パスキー」からも追加・削除可）。
+
+#### サブスクリプション CLI
 
 資格情報は `.env` に書かず、サーバー側で各 CLI にログインして使います。
 
 - **ChatGPT（Codex）**: `codex login`（設定画面からデバイスコードでのログイン／ログアウトも可）
-- **Claude（Claude Code）**: `claude auth login` を実行し、`.env` で `OMNI_ALLOW_CLAUDE_SUBSCRIPTION=true` を設定。使用率はターン後に `claude -p /usage` から自動更新されます（個人利用・自己責任）。使う CLI は `OMNI_CLAUDE_CLI` で選べます（既定 `auto`: インストール済みの `claude`、無ければ Agent SDK 同梱版。`bundled` で同梱版に固定、またはパスを指定）。
-- **Google（Antigravity CLI）**: 端末で `agy` にログインし、`.env` で `OMNI_ALLOW_AGY=true` を設定。`agy models` からモデル一覧と思考の深さ（effort）を取得し、`agy acp` で Chat/Code を実行、`agy -p /usage` でクォータ使用率と返答ごとのトークン使用量を確認できます（個人利用・自己責任）。
+- **Claude（Claude Code）**: `claude auth login` を実行し、`.env` で `OMNI_ALLOW_CLAUDE_SUBSCRIPTION=true` を設定。使用率はターン後に `claude -p /usage` から自動更新されます（個人利用・自己責任）。使う CLI は `OMNI_CLAUDE_CLI` で選べます（既定 `auto`）。
+- **Google（Antigravity CLI）**: 端末で `agy` にログインし、`.env` で `OMNI_ALLOW_AGY=true` を設定。`agy models` からモデル一覧と思考の深さ（effort）を取得し、`agy acp` で Chat/Code を実行、`agy -p /usage` でクォータ使用率とトークン使用量を確認できます（個人利用・自己責任）。
 
-### 権限の上限
+#### 権限の上限
 
 Code・端末・Docs の操作上限は `.env` で決まります。画面側ではこれをより厳しくする変更のみ可能です。
 
@@ -303,7 +267,7 @@ Code・端末・Docs の操作上限は `.env` で決まります。画面側で
 
 </details>
 
-## 運用
+## 運用・テスト
 
 ### 常駐（systemd ユーザーサービス）
 
@@ -358,18 +322,7 @@ Claude Code と agy の更新は次の返答から使われ、モデル一覧に
 
 ログ確認: `journalctl --user -u omni-llm-workspace -n 100 --no-pager`
 
-## 開発・テスト
-
-### 開発サーバー
-
-```sh
-uv sync --locked
-(cd web && npm ci)
-uv run python -m omniws   # バックエンド（既定: 8300）
-(cd web && npm run dev)   # 別ターミナル（/api と端末WSを8300へ転送）
-```
-
-### 検証コマンド（本番サーバーに影響しない隔離実行）
+### 開発・検証（本番サーバーに影響しない隔離実行）
 
 ```sh
 scripts/check        # pytest + TypeScript型検査 + Vite本番ビルド
